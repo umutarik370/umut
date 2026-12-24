@@ -147,7 +147,7 @@ fun HomeScreen(
                             text = if (uiState.settings.hasCustomizedDate) {
                                 uiState.settings.motto
                             } else {
-                                "Tarihinizi ayarlayıp hikayenizi başlatın"
+                                "Seni çok seviyorum sevgilim"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

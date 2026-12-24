@@ -447,7 +447,7 @@
         el("h1", { class: "brand-title", text: "Bizim Hikaye" }),
         el("p", {
           class: "brand-sub",
-          text: state.settings.hasCustomizedDate ? state.settings.motto : "Tarihinizi ayarlayıp hikayenizi başlatın",
+          text: state.settings.hasCustomizedDate ? state.settings.motto : "Seni çok seviyorum sevgilim",
         }),
       ]),
       settingsBtn,
