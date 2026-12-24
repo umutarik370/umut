@@ -115,41 +115,70 @@ function el(tag, attrs = {}, children = []) {
   return node;
 }
 
-function compressImageToLimit(file, startMaxDim = 920, startQuality = 0.76, maxChars = 540000) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(reader.error || new Error("Dosya okunamadı"));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error("Görsel okunamadı"));
-      img.onload = () => {
-        let maxDim = startMaxDim;
-        let quality = startQuality;
-        let best = "";
-        for (let attempt = 0; attempt < 6; attempt++) {
-          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-          const w = Math.max(1, Math.round(img.width * scale));
-          const h = Math.max(1, Math.round(img.height * scale));
-          const canvas = document.createElement("canvas");
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext("2d");
-          ctx.drawImage(img, 0, 0, w, h);
-          best = canvas.toDataURL("image/jpeg", quality);
-          if (best.length <= maxChars) {
-            resolve(best);
-            return;
-          }
-          quality = Math.max(0.42, quality - 0.1);
-          maxDim = Math.round(maxDim * 0.8);
-        }
-        if (best.length <= maxChars) resolve(best);
-        else reject(new Error("Fotoğraf boyutu çok büyük"));
-      };
-      img.src = reader.result;
+async function decodeImageSource(file) {
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+      return { source: bmp, width: bmp.width, height: bmp.height, cleanup: () => bmp.close && bmp.close() };
+    } catch (_) {
+      try {
+        const bmp = await createImageBitmap(file);
+        return { source: bmp, width: bmp.width, height: bmp.height, cleanup: () => bmp.close && bmp.close() };
+      } catch (_) { /* fall back to Image + objectURL */ }
+    }
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const elImg = new Image();
+      elImg.onload = () => resolve(elImg);
+      elImg.onerror = () => reject(new Error("Bu görsel biçimi (ör. HEIC/AVIF) tarayıcıda açılamadı"));
+      elImg.src = objectUrl;
+    });
+    return {
+      source: img,
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+      cleanup: () => URL.revokeObjectURL(objectUrl),
     };
-    reader.readAsDataURL(file);
-  });
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    throw err;
+  }
+}
+
+async function compressImageToLimit(file, startMaxDim = 920, startQuality = 0.76, maxChars = 600000) {
+  const decoded = await decodeImageSource(file);
+  try {
+    let maxDim = startMaxDim;
+    let quality = startQuality;
+    let best = "";
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const scale = Math.min(1, maxDim / Math.max(1, decoded.width, decoded.height));
+      const w = Math.max(1, Math.round(decoded.width * scale));
+      const h = Math.max(1, Math.round(decoded.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#FFFFFF";
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(decoded.source, 0, 0, w, h);
+      best = canvas.toDataURL("image/jpeg", quality);
+      if (best && best.length <= maxChars) {
+        return best;
+      }
+      if (quality > 0.44) {
+        quality = Math.max(0.36, quality - 0.1);
+      } else {
+        maxDim = Math.max(320, Math.round(maxDim * 0.78));
+      }
+    }
+    if (best && best.length <= maxChars) return best;
+    throw new Error("Fotoğraf boyutu küçültülemedi");
+  } finally {
+    decoded.cleanup();
+  }
 }
 
 function loadThemeMode() {
@@ -1749,27 +1778,31 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 
 document.getElementById("memory-file-input").addEventListener("change", async (e) => {
   const file = e.target.files && e.target.files[0];
+  e.target.value = "";
   if (!file) return;
   try {
-    const dataUrl = await compressImageToLimit(file, 920, 0.72, 620000);
+    const dataUrl = await compressImageToLimit(file, 920, 0.74, 620000);
     openAddEditMemoryModal(dataUrl, null);
-  } catch (_) {
-    showToast("Fotoğraf işlenemedi");
+  } catch (err) {
+    console.warn("Memory image error:", file.type, file.size, err);
+    showToast((err && err.message) || "Fotoğraf işlenemedi");
   }
 });
 
 document.getElementById("cover-file-input").addEventListener("change", async (e) => {
   const file = e.target.files && e.target.files[0];
+  e.target.value = "";
   if (!file || !state.coupleId) return;
   try {
-    const dataUrl = await compressImageToLimit(file, 960, 0.7, 500000);
+    const dataUrl = await compressImageToLimit(file, 960, 0.72, 500000);
     await updateDoc(doc(db, "couples", state.coupleId), {
       coverPhotoDataUrl: dataUrl,
       updatedAt: serverTimestamp(),
     });
     showToast("Ortak kapak fotoğrafı güncellendi");
-  } catch (_) {
-    showToast("Kapak fotoğrafı yüklenemedi");
+  } catch (err) {
+    console.warn("Cover image error:", file.type, file.size, err);
+    showToast((err && err.message) || "Kapak fotoğrafı yüklenemedi");
   }
 });
 

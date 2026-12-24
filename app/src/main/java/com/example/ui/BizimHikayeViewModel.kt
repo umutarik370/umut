@@ -304,7 +304,7 @@ class BizimHikayeViewModel(
             val dataUrl = if (uri == null) {
                 null
             } else {
-                photoStorage.encodeUriToDataUrl(uri, maxDim = 960, quality = 70)
+                photoStorage.encodeUriToDataUrl(uri, maxDim = 960, quality = 72, maxBytes = 360_000)
                     ?: run {
                         _toastMessage.tryEmit("Fotoğraf sıkıştırılamadı")
                         return@launch
@@ -368,7 +368,7 @@ class BizimHikayeViewModel(
         val coupleId = uiState.value.coupleId.ifBlank { return }
         val members = uiState.value.memberUids
         viewModelScope.launch {
-            val dataUrl = photoStorage.encodeUriToDataUrl(photoUri, maxDim = 920, quality = 72)
+            val dataUrl = photoStorage.encodeUriToDataUrl(photoUri, maxDim = 920, quality = 74, maxBytes = 440_000)
             if (dataUrl == null) {
                 _toastMessage.tryEmit("Fotoğraf işlenemedi")
                 return@launch
