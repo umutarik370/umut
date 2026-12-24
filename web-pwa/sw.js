@@ -1,4 +1,4 @@
-const CACHE_NAME = "bizim-hikaye-v8";
+const CACHE_NAME = "bizim-hikaye-v9";
 const APP_ASSETS = [
   "./",
   "./index.html",

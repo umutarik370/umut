@@ -1,6 +1,6 @@
 {
-  "name": "Bizim Hikaye",
-  "short_name": "Bizim Hikaye",
+  "name": "Bizim Hikayemiz",
+  "short_name": "Bizim Hikayemiz",
   "description": "İlişki sürenizi saniye saniye sayan, süreye bağlı seviyeleri açan ve fotoğraflarınızı saklayan özel anı defteri.",
   "lang": "tr",
   "start_url": "./",

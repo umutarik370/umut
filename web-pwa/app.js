@@ -1091,7 +1091,7 @@ function renderHome(root, elapsed, evaluated, current, nextLocked, readyLevels, 
 
   root.appendChild(el("header", { class: "top-header" }, [
     el("div", {}, [
-      el("h1", { class: "brand-title", text: "Bizim Hikaye" }),
+      el("h1", { class: "brand-title", text: "Umut ve Ayşegül" }),
       el("p", { class: "brand-sub", text: state.settings.motto || "Seni çok seviyorum sevgilim" }),
     ]),
     settingsBtn,
