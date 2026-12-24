@@ -39,6 +39,12 @@ service cloud.firestore {
              request.auth.uid in get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids;
     }
 
+    function isCoupleMemberAfter(coupleId) {
+      return isSignedIn() &&
+             existsAfter(/databases/$(database)/documents/couples/$(coupleId)) &&
+             request.auth.uid in getAfter(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids;
+    }
+
     // --- Validation Blueprints ---
     function isValidUserProfile(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
@@ -186,9 +192,9 @@ service cloud.firestore {
                            'subtitle', 'loveLetter', 'iconKey', 'custom', 'claimed', 'customNote',
                            'createdAt', 'updatedAt'
                          ]) &&
-                         isCoupleMember(coupleId) &&
+                         isCoupleMemberAfter(coupleId) &&
                          request.auth.uid in incoming().memberUids &&
-                         incoming().memberUids == get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids;
+                         incoming().memberUids == getAfter(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids;
 
         allow update: if isSignedIn() &&
                          isValidId(coupleId) &&

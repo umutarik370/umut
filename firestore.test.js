@@ -317,3 +317,45 @@ test("Memories: shared create, edit, favorite, delete, and Eve blocked", async (
     bobDb.collection("couples").doc(COUPLE_ID).collection("memories").doc("mem_1").delete()
   );
 });
+
+test("Atomic single-batch couple + seeded level + user profile creation succeeds", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const code = "ATOM24";
+  const ts = pastDate(2000);
+  const batch = aliceDb.batch();
+
+  batch.set(aliceDb.collection("couples").doc(code), {
+    ownerId: ALICE,
+    memberUids: [ALICE],
+    partnerOne: "Sen",
+    partnerTwo: "Ben",
+    motto: "Seni çok seviyorum sevgilim",
+    startEpochMillis: 1700000000000,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  batch.set(aliceDb.collection("couples").doc(code).collection("levels").doc("lvl_spark"), {
+    memberUids: [ALICE],
+    levelNumber: 1,
+    title: "İlk Kıvılcım",
+    requiredSeconds: 0,
+    subtitle: "Başlangıç",
+    loveLetter: "Seni seviyorum.",
+    iconKey: "spark",
+    custom: false,
+    claimed: true,
+    customNote: "",
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  batch.set(aliceDb.collection("users").doc(ALICE), {
+    userId: ALICE,
+    displayName: "Umut",
+    coupleId: code,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  await assertSucceeds(batch.commit());
+});
+

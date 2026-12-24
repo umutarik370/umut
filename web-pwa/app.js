@@ -291,8 +291,7 @@ async function ensureUserAndCouple(user) {
 
   const members = [uid];
   const coupleRef = doc(db, "couples", newCode);
-  const batch = writeBatch(db);
-  batch.set(coupleRef, {
+  await setDoc(coupleRef, {
     ownerId: uid,
     memberUids: members,
     partnerOne: "Sen",
@@ -302,6 +301,8 @@ async function ensureUserAndCouple(user) {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
+
+  const batch = writeBatch(db);
 
   for (const lvl of defaultLevelsSeed()) {
     const lvlRef = doc(db, "couples", newCode, "levels", lvl.id);
