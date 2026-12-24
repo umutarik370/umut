@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.app.Application
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -37,19 +38,31 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
+import com.example.data.CoupleCloudRepository
+import com.example.data.PhotoStorageManager
+import com.example.data.SettingsDataStore
 import com.example.model.AppThemeMode
 import com.example.model.MemoryPhoto
+import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.signOutFromFirebase
 import com.example.ui.components.CelebrationDialog
 import com.example.ui.screens.AddOrEditMemoryDialog
 import com.example.ui.screens.AlbumScreen
@@ -59,6 +72,14 @@ import com.example.ui.screens.MemoryViewerDialog
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.BizimHikayeTheme
 import com.example.ui.theme.HeartCrimson
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 
 enum class AppRoute(
     val labelRes: Int,
@@ -71,10 +92,61 @@ enum class AppRoute(
     ALBUM(R.string.nav_album, Icons.Rounded.PhotoLibrary, Icons.Outlined.PhotoLibrary, "nav_album"),
 }
 
+private fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
+    val listener = FirebaseAuth.AuthStateListener { auth -> trySend(auth.currentUser) }
+    addAuthStateListener(listener)
+    awaitClose { removeAuthStateListener(listener) }
+}
+
 @Composable
-fun BizimHikayeApp(
-    viewModel: BizimHikayeViewModel = viewModel(),
+fun BizimHikayeApp() {
+    val currentUser by remember { Firebase.auth.authStateFlow() }
+        .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+
+    val user = currentUser
+    if (user == null) {
+        BizimHikayeTheme(darkTheme = isSystemInDarkTheme()) {
+            AuthScreen(onAuthSuccess = {})
+        }
+    } else {
+        key(user.uid) {
+            AuthenticatedBizimHikayeContent(
+                userId = user.uid,
+                userDisplayName = user.displayName?.takeIf { it.isNotBlank() }
+                    ?: user.email?.substringBefore('@')
+                    ?: "Sevgilim",
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedBizimHikayeContent(
+    userId: String,
+    userDisplayName: String,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    val viewModel: BizimHikayeViewModel = viewModel(
+        key = userId,
+        factory = viewModelFactory {
+            initializer {
+                val app = this[APPLICATION_KEY] as Application
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                BizimHikayeViewModel(
+                    repository = CoupleCloudRepository(db = db, auth = Firebase.auth),
+                    settingsStore = SettingsDataStore(app.applicationContext),
+                    photoStorage = PhotoStorageManager(app.applicationContext),
+                    currentUserId = userId,
+                    currentUserDisplayName = userDisplayName,
+                )
+            }
+        },
+    )
+
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val celebrationLevel by viewModel.celebrationLevel.collectAsStateWithLifecycle()
 
@@ -95,17 +167,27 @@ fun BizimHikayeApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(viewModel) {
         viewModel.toastMessage.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
     }
 
-    // Keep viewingMemory in sync when favorite/edit changes
+    // Surface Firestore sync errors clearly via snackbar
+    LaunchedEffect(uiState.syncError) {
+        val err = uiState.syncError
+        if (!err.isNullOrBlank()) {
+            snackbarHostState.showSnackbar("Bağlantı hatası: $err")
+        }
+    }
+
+    // Keep viewingMemory in sync when favorite/edit/delete changes remotely or locally
     LaunchedEffect(uiState.memories) {
         val current = viewingMemory
         if (current != null) {
-            val updated = uiState.memories.firstOrNull { it.id == current.id }
+            val updated = uiState.memories.firstOrNull {
+                if (current.cloudId.isNotBlank()) it.cloudId == current.cloudId else it.id == current.id
+            }
             viewingMemory = updated
         }
     }
@@ -259,6 +341,8 @@ fun BizimHikayeApp(
                                 },
                                 onResetCoverPhoto = { viewModel.updateCoverPhoto(null) },
                                 onSelectThemeMode = { viewModel.updateThemeMode(it) },
+                                onJoinCouple = { code -> viewModel.joinCoupleByCode(code) },
+                                onSignOut = { signOutFromFirebase(credentialManager, scope) },
                                 contentPadding = screenPadding,
                             )
                         } else {
@@ -350,7 +434,7 @@ fun BizimHikayeApp(
                     onDismiss = { editingMemory = null },
                     onSave = { caption, location, dateMillis, levelId, isFavorite ->
                         viewModel.updateMemory(
-                            id = editing.id,
+                            memory = editing,
                             caption = caption,
                             location = location,
                             levelId = levelId,
@@ -377,7 +461,7 @@ fun BizimHikayeApp(
                     onToggleFavorite = { viewModel.toggleMemoryFavorite(viewing) },
                     onEdit = { editingMemory = viewing },
                     onDelete = {
-                        viewModel.deleteMemory(viewing.id)
+                        viewModel.deleteMemory(viewing)
                         viewingMemory = null
                     },
                 )

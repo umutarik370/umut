@@ -1,0 +1,206 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user document linking a signed-in Google account to its shared couple space.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated user UID matching path userId."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name (1-60 chars)."
+        },
+        "coupleId": {
+          "type": "string",
+          "description": "Optional shared couple code when paired."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "CoupleSpace": {
+      "title": "CoupleSpace",
+      "description": "Shared relationship space for up to two paired partners.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Creator UID (immutable)."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list of 1-2 paired member UIDs."
+        },
+        "partnerOne": {
+          "type": "string",
+          "description": "First partner display name."
+        },
+        "partnerTwo": {
+          "type": "string",
+          "description": "Second partner display name."
+        },
+        "motto": {
+          "type": "string",
+          "description": "Shared romantic subtitle."
+        },
+        "startEpochMillis": {
+          "type": "integer",
+          "description": "Relationship start date/time in epoch milliseconds."
+        },
+        "coverPhotoDataUrl": {
+          "type": "string",
+          "description": "Optional compressed JPEG data URL for the shared hero banner."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["ownerId", "memberUids", "partnerOne", "partnerTwo", "motto", "startEpochMillis", "createdAt", "updatedAt"]
+    },
+    "MilestoneLevel": {
+      "title": "MilestoneLevel",
+      "description": "Shared relationship milestone level with claim status and personal note.",
+      "type": "object",
+      "properties": {
+        "memberUids": {
+          "type": "array",
+          "description": "Denormalized list of 1-2 paired member UIDs."
+        },
+        "levelNumber": {
+          "type": "integer",
+          "description": "Display order number."
+        },
+        "title": {
+          "type": "string",
+          "description": "Level title."
+        },
+        "requiredSeconds": {
+          "type": "integer",
+          "description": "Elapsed seconds required to unlock."
+        },
+        "subtitle": {
+          "type": "string",
+          "description": "Short subtitle."
+        },
+        "loveLetter": {
+          "type": "string",
+          "description": "Unlocked romantic message."
+        },
+        "iconKey": {
+          "type": "string",
+          "description": "Visual icon key."
+        },
+        "custom": {
+          "type": "boolean",
+          "description": "True if created manually by the couple."
+        },
+        "claimed": {
+          "type": "boolean",
+          "description": "True if the unlock capsule celebration has been opened."
+        },
+        "customNote": {
+          "type": "string",
+          "description": "Shared couple note for this milestone."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["memberUids", "levelNumber", "title", "requiredSeconds", "subtitle", "loveLetter", "iconKey", "custom", "claimed", "customNote", "createdAt", "updatedAt"]
+    },
+    "MemoryPhoto": {
+      "title": "MemoryPhoto",
+      "description": "Shared Polaroid memory photo stored as a compressed JPEG data URL.",
+      "type": "object",
+      "properties": {
+        "memberUids": {
+          "type": "array",
+          "description": "Denormalized list of 1-2 paired member UIDs."
+        },
+        "authorId": {
+          "type": "string",
+          "description": "UID of the partner who uploaded this photo."
+        },
+        "photoDataUrl": {
+          "type": "string",
+          "description": "Compressed JPEG data URL (max 650KB)."
+        },
+        "caption": {
+          "type": "string",
+          "description": "Caption or note."
+        },
+        "location": {
+          "type": "string",
+          "description": "Optional place label."
+        },
+        "dateEpochMillis": {
+          "type": "integer",
+          "description": "Date of memory in epoch milliseconds."
+        },
+        "levelId": {
+          "type": "string",
+          "description": "Optional linked milestone level ID."
+        },
+        "favorite": {
+          "type": "boolean",
+          "description": "True if marked favorite."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["memberUids", "authorId", "photoDataUrl", "caption", "location", "dateEpochMillis", "favorite", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Private user settings linking to a shared couple space."
+    },
+    "/couples/{coupleId}": {
+      "schema": { "$ref": "CoupleSpace" },
+      "description": "Shared couple settings, anniversary date, names, and cover photo."
+    },
+    "/couples/{coupleId}/levels/{levelId}": {
+      "schema": { "$ref": "MilestoneLevel" },
+      "description": "Shared milestone levels synced between partners."
+    },
+    "/couples/{coupleId}/memories/{memoryId}": {
+      "schema": { "$ref": "MemoryPhoto" },
+      "description": "Shared Polaroid memories synced between partners."
+    }
+  }
+}

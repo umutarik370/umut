@@ -1,12 +1,12 @@
 package com.example.ui
 
-import android.app.Application
 import android.net.Uri
-import androidx.lifecycle.AndroidViewModel
+import android.util.Log
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.AppDatabase
+import com.example.data.CloudCoupleSpace
+import com.example.data.CoupleCloudRepository
 import com.example.data.PhotoStorageManager
-import com.example.data.RelationshipRepository
 import com.example.data.SettingsDataStore
 import com.example.model.AppThemeMode
 import com.example.model.ElapsedBreakdown
@@ -16,19 +16,33 @@ import com.example.model.MemoryPhoto
 import com.example.model.MilestoneLevel
 import com.example.model.RelationshipSettings
 import com.example.model.TimeCalculator
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 data class BizimHikayeUiState(
     val isLoading: Boolean = true,
     val nowEpochMillis: Long = System.currentTimeMillis(),
+    val coupleId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val isPartnerConnected: Boolean = false,
+    val isJoining: Boolean = false,
+    val syncError: String? = null,
     val settings: RelationshipSettings = RelationshipSettings(),
     val elapsed: ElapsedBreakdown = TimeCalculator.calculateElapsed(
         RelationshipSettings.defaultStartEpochMillis(),
@@ -45,71 +59,179 @@ data class BizimHikayeUiState(
     val nextAnniversaryEpochMillis: Long = 0L,
 )
 
-class BizimHikayeViewModel(application: Application) : AndroidViewModel(application) {
-
-    private val repository = RelationshipRepository(
-        database = AppDatabase.getInstance(application),
-        settingsStore = SettingsDataStore(application),
-        photoStorage = PhotoStorageManager(application),
-    )
+@OptIn(ExperimentalCoroutinesApi::class)
+class BizimHikayeViewModel(
+    private val repository: CoupleCloudRepository,
+    private val settingsStore: SettingsDataStore,
+    private val photoStorage: PhotoStorageManager,
+    private val currentUserId: String,
+    private val currentUserDisplayName: String,
+) : ViewModel() {
 
     private val nowTicker = MutableStateFlow(System.currentTimeMillis())
-
     private val _celebrationLevel = MutableStateFlow<LevelUiModel?>(null)
     val celebrationLevel: StateFlow<LevelUiModel?> = _celebrationLevel
 
-    private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val toastMessage = _toastMessage.asSharedFlow()
 
+    private val _isJoining = MutableStateFlow(false)
+    private val _syncError = MutableStateFlow<String?>(null)
+
+    private val activeCoupleIdFlow: StateFlow<String?> = repository.observeUserProfile(currentUserId)
+        .map { it?.coupleId?.takeIf { id -> id.isNotBlank() } }
+        .distinctUntilChanged()
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val root = firestoreError ?: error
+            Log.w(TAG, "Error observing user profile", root)
+            _syncError.value = root.localizedMessage ?: "Bağlantı hatası"
+            emit(null)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    private val coupleSpaceFlow: StateFlow<CloudCoupleSpace?> = activeCoupleIdFlow
+        .flatMapLatest { coupleId ->
+            if (coupleId == null) flowOf(null)
+            else repository.observeCoupleSpace(coupleId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Error observing couple space", firestoreError ?: error)
+                    _syncError.value = (firestoreError ?: error).localizedMessage
+                    emit(null)
+                }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    private val levelsFlow: StateFlow<List<MilestoneLevel>> = activeCoupleIdFlow
+        .flatMapLatest { coupleId ->
+            if (coupleId == null) flowOf(emptyList())
+            else repository.observeLevels(coupleId, currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Error observing levels", firestoreError ?: error)
+                    _syncError.value = (firestoreError ?: error).localizedMessage
+                    emit(emptyList())
+                }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val memoriesFlow: StateFlow<List<MemoryPhoto>> = activeCoupleIdFlow
+        .flatMapLatest { coupleId ->
+            if (coupleId == null) flowOf(emptyList())
+            else repository.observeMemories(coupleId, currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Error observing memories", firestoreError ?: error)
+                    _syncError.value = (firestoreError ?: error).localizedMessage
+                    emit(emptyList())
+                }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val localThemeFlow = settingsStore.settingsFlow
+        .map { it.themeMode }
+        .distinctUntilChanged()
+
+    private var lastBackfilledKey: String = ""
+
     val uiState: StateFlow<BizimHikayeUiState> = combine(
-        nowTicker,
-        repository.settingsFlow,
-        repository.levelsFlow,
-        repository.memoriesFlow,
-    ) { now, settings, levels, memories ->
-        val photoCounts = memories
+        combine(nowTicker, localThemeFlow, coupleSpaceFlow, levelsFlow, memoriesFlow) { now, theme, couple, levels, memories ->
+            CoreSnapshot(now, theme, couple, levels, memories)
+        },
+        _isJoining,
+        _syncError,
+    ) { snap, isJoining, syncError ->
+        val couple = snap.couple
+        val settings = if (couple != null) {
+            RelationshipSettings(
+                partnerOne = couple.partnerOne,
+                partnerTwo = couple.partnerTwo,
+                motto = couple.motto,
+                startEpochMillis = if (couple.startEpochMillis > 0L) couple.startEpochMillis else RelationshipSettings.defaultStartEpochMillis(),
+                coverPhotoPath = couple.coverPhotoDataUrl,
+                themeMode = snap.theme,
+                hasCustomizedDate = couple.motto.isNotBlank(),
+            )
+        } else {
+            RelationshipSettings(themeMode = snap.theme, motto = "Seni çok seviyorum sevgilim")
+        }
+
+        val photoCounts = snap.memories
             .mapNotNull { it.levelId }
             .groupingBy { it }
             .eachCount()
 
         val evaluated = TimeCalculator.evaluateLevels(
-            levels = levels,
+            levels = snap.levels,
             startEpochMillis = settings.startEpochMillis,
-            nowEpochMillis = now,
+            nowEpochMillis = snap.now,
             photoCountByLevel = photoCounts,
         )
 
-        val elapsed = TimeCalculator.calculateElapsed(settings.startEpochMillis, now)
-        val unlockedOrReady = evaluated.filter { it.status != LevelStatus.LOCKED }
-        val current = unlockedOrReady.lastOrNull() ?: evaluated.firstOrNull()
+        val elapsed = TimeCalculator.calculateElapsed(settings.startEpochMillis, snap.now)
+        val current = evaluated.filter { it.status != LevelStatus.LOCKED }.lastOrNull() ?: evaluated.firstOrNull()
         val nextLocked = evaluated.firstOrNull { it.status == LevelStatus.LOCKED }
         val ready = evaluated.filter { it.status == LevelStatus.READY_TO_CLAIM }
-        val (annivDays, annivEpoch) = TimeCalculator.daysUntilNextAnniversary(settings.startEpochMillis, now)
+        val (annivDays, annivEpoch) = TimeCalculator.daysUntilNextAnniversary(settings.startEpochMillis, snap.now)
 
         BizimHikayeUiState(
-            isLoading = false,
-            nowEpochMillis = now,
+            isLoading = couple == null && syncError == null,
+            nowEpochMillis = snap.now,
+            coupleId = couple?.id ?: "",
+            memberUids = couple?.memberUids ?: listOf(currentUserId),
+            isPartnerConnected = (couple?.memberUids?.size ?: 0) >= 2,
+            isJoining = isJoining,
+            syncError = syncError,
             settings = settings,
             elapsed = elapsed,
             levels = evaluated,
-            memories = memories,
+            memories = snap.memories,
             currentLevel = current,
             nextLockedLevel = nextLocked,
             readyToClaimLevels = ready,
             unlockedCount = evaluated.count { it.status == LevelStatus.UNLOCKED },
-            favoriteCount = memories.count { it.isFavorite },
+            favoriteCount = snap.memories.count { it.isFavorite },
             daysToNextAnniversary = annivDays,
             nextAnniversaryEpochMillis = annivEpoch,
         )
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.WhileSubscribed(5000L),
         initialValue = BizimHikayeUiState(),
     )
 
     init {
         viewModelScope.launch {
-            repository.ensureSeeded()
+            val result = repository.ensureUserAndCouple(currentUserDisplayName)
+            result.onFailure { e ->
+                _syncError.value = e.localizedMessage ?: "Hesap hazırlanamadı"
+            }
+        }
+        // Automatically backfill denormalized memberUids onto pre-join levels/memories
+        // the instant the partner joins this couple space!
+        viewModelScope.launch {
+            coupleSpaceFlow.filterNotNull().collect { couple ->
+                if (couple.memberUids.size >= 2) {
+                    val key = "${couple.id}:${couple.memberUids.sorted().joinToString(",")}"
+                    if (key != lastBackfilledKey) {
+                        lastBackfilledKey = key
+                        repository.backfillMemberUids(couple.id, couple.memberUids)
+                    }
+                }
+            }
         }
         viewModelScope.launch {
             while (true) {
@@ -119,13 +241,32 @@ class BizimHikayeViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun claimLevel(levelUi: LevelUiModel) {
+    fun joinCoupleByCode(rawCode: String) {
         viewModelScope.launch {
-            repository.setLevelClaimed(levelUi.level.id, true)
-            _celebrationLevel.value = levelUi.copy(
-                status = LevelStatus.UNLOCKED,
-                level = levelUi.level.copy(isClaimed = true),
-            )
+            _isJoining.value = true
+            _syncError.value = null
+            val res = repository.joinCoupleByCode(rawCode)
+            _isJoining.value = false
+            res.onSuccess {
+                _toastMessage.tryEmit("Eşleşme tamamlandı! Ortak hikayeniz senkronize ediliyor.")
+            }.onFailure { e ->
+                _toastMessage.tryEmit(e.localizedMessage ?: "Kod ile bağlanılamadı")
+            }
+        }
+    }
+
+    fun claimLevel(levelUi: LevelUiModel) {
+        val coupleId = uiState.value.coupleId.ifBlank { return }
+        viewModelScope.launch {
+            val res = repository.setLevelClaimed(coupleId, levelUi.level.id, true)
+            res.onSuccess {
+                _celebrationLevel.value = levelUi.copy(
+                    status = LevelStatus.UNLOCKED,
+                    level = levelUi.level.copy(isClaimed = true),
+                )
+            }.onFailure {
+                _toastMessage.tryEmit("Seviye açılamadı, bağlantınızı kontrol edin")
+            }
         }
     }
 
@@ -139,45 +280,53 @@ class BizimHikayeViewModel(application: Application) : AndroidViewModel(applicat
         motto: String,
         startEpochMillis: Long,
     ) {
+        val coupleId = uiState.value.coupleId.ifBlank { return }
         viewModelScope.launch {
-            repository.saveProfile(partnerOne, partnerTwo, motto, startEpochMillis)
-            nowTicker.value = System.currentTimeMillis()
-            _toastMessage.tryEmit("Hikaye bilgileriniz kaydedildi")
-        }
-    }
-
-    fun updateStartDate(startEpochMillis: Long) {
-        viewModelScope.launch {
-            repository.updateStartDate(startEpochMillis)
-            nowTicker.value = System.currentTimeMillis()
-            _toastMessage.tryEmit("Başlangıç tarihi güncellendi")
+            val res = repository.updateCoupleProfile(coupleId, partnerOne, partnerTwo, motto, startEpochMillis)
+            res.onSuccess {
+                nowTicker.value = System.currentTimeMillis()
+                _toastMessage.tryEmit("Ortak hikaye bilgileriniz kaydedildi")
+            }.onFailure {
+                _toastMessage.tryEmit("Kaydedilemedi, bağlantınızı kontrol edin")
+            }
         }
     }
 
     fun updateThemeMode(mode: AppThemeMode) {
         viewModelScope.launch {
-            repository.updateThemeMode(mode)
+            settingsStore.saveThemeMode(mode)
         }
     }
 
     fun updateCoverPhoto(uri: Uri?) {
-        val currentCover = uiState.value.settings.coverPhotoPath
+        val coupleId = uiState.value.coupleId.ifBlank { return }
         viewModelScope.launch {
-            val saved = repository.updateCoverPhoto(uri, currentCover)
-            if (uri == null) {
-                _toastMessage.tryEmit("Varsayılan kapak görseline dönüldü")
-            } else if (saved != null) {
-                _toastMessage.tryEmit("Kapak fotoğrafı güncellendi")
+            val dataUrl = if (uri == null) {
+                null
             } else {
-                _toastMessage.tryEmit("Fotoğraf yüklenemedi")
+                photoStorage.encodeUriToDataUrl(uri, maxDim = 960, quality = 70)
+                    ?: run {
+                        _toastMessage.tryEmit("Fotoğraf sıkıştırılamadı")
+                        return@launch
+                    }
+            }
+            val res = repository.updateCoverPhoto(coupleId, dataUrl)
+            res.onSuccess {
+                _toastMessage.tryEmit(
+                    if (uri == null) "Varsayılan kapak görseline dönüldü" else "Ortak kapak fotoğrafı güncellendi"
+                )
+            }.onFailure {
+                _toastMessage.tryEmit("Kapak fotoğrafı yüklenemedi")
             }
         }
     }
 
     fun updateLevelCustomNote(levelId: String, note: String) {
+        val coupleId = uiState.value.coupleId.ifBlank { return }
         viewModelScope.launch {
-            repository.updateLevelCustomNote(levelId, note)
-            _toastMessage.tryEmit("Seviye notu kaydedildi")
+            val res = repository.updateLevelNote(coupleId, levelId, note)
+            res.onSuccess { _toastMessage.tryEmit("Ortak seviye notu kaydedildi") }
+                .onFailure { _toastMessage.tryEmit("Not kaydedilemedi") }
         }
     }
 
@@ -189,16 +338,22 @@ class BizimHikayeViewModel(application: Application) : AndroidViewModel(applicat
         iconKey: String,
     ) {
         if (title.isBlank()) return
+        val coupleId = uiState.value.coupleId.ifBlank { return }
+        val members = uiState.value.memberUids
+        val nextNum = uiState.value.levels.size + 1
         viewModelScope.launch {
-            repository.addCustomLevel(title, requiredDays, subtitle, loveLetter, iconKey)
-            _toastMessage.tryEmit("Yeni özel seviye eklendi")
+            val res = repository.addCustomLevel(coupleId, members, nextNum, title, requiredDays, subtitle, loveLetter, iconKey)
+            res.onSuccess { _toastMessage.tryEmit("Yeni ortak seviye eklendi") }
+                .onFailure { _toastMessage.tryEmit("Seviye eklenemedi") }
         }
     }
 
     fun deleteCustomLevel(levelId: String) {
+        val coupleId = uiState.value.coupleId.ifBlank { return }
         viewModelScope.launch {
-            repository.deleteCustomLevel(levelId)
-            _toastMessage.tryEmit("Özel seviye silindi")
+            val res = repository.deleteCustomLevel(coupleId, levelId)
+            res.onSuccess { _toastMessage.tryEmit("Özel seviye silindi") }
+                .onFailure { _toastMessage.tryEmit("Seviye silinemedi") }
         }
     }
 
@@ -210,47 +365,73 @@ class BizimHikayeViewModel(application: Application) : AndroidViewModel(applicat
         levelId: String?,
         isFavorite: Boolean,
     ) {
+        val coupleId = uiState.value.coupleId.ifBlank { return }
+        val members = uiState.value.memberUids
         viewModelScope.launch {
-            val ok = repository.addMemory(
-                photoUri = photoUri,
+            val dataUrl = photoStorage.encodeUriToDataUrl(photoUri, maxDim = 920, quality = 72)
+            if (dataUrl == null) {
+                _toastMessage.tryEmit("Fotoğraf işlenemedi")
+                return@launch
+            }
+            val res = repository.addMemory(
+                coupleId = coupleId,
+                memberUids = members,
+                photoDataUrl = dataUrl,
                 caption = caption,
                 location = location,
                 dateEpochMillis = dateEpochMillis,
                 levelId = levelId,
                 isFavorite = isFavorite,
             )
-            if (ok) {
-                _toastMessage.tryEmit("Anı albüme eklendi")
-            } else {
-                _toastMessage.tryEmit("Fotoğraf kaydedilirken bir sorun oluştu")
-            }
+            res.onSuccess { _toastMessage.tryEmit("Anı ortak albüme eklendi") }
+                .onFailure { _toastMessage.tryEmit("Fotoğraf yüklenemedi") }
         }
     }
 
     fun updateMemory(
-        id: Long,
+        memory: MemoryPhoto,
         caption: String,
         location: String,
         levelId: String?,
         dateEpochMillis: Long,
         isFavorite: Boolean,
     ) {
+        val coupleId = uiState.value.coupleId.ifBlank { return }
+        val cloudId = memory.cloudId.ifBlank { return }
         viewModelScope.launch {
-            repository.updateMemory(id, caption, location, levelId, dateEpochMillis, isFavorite)
-            _toastMessage.tryEmit("Anı güncellendi")
+            val res = repository.updateMemory(coupleId, cloudId, caption, location, levelId, dateEpochMillis, isFavorite)
+            res.onSuccess { _toastMessage.tryEmit("Anı güncellendi") }
+                .onFailure { _toastMessage.tryEmit("Anı güncellenemedi") }
         }
     }
 
     fun toggleMemoryFavorite(memory: MemoryPhoto) {
+        val coupleId = uiState.value.coupleId.ifBlank { return }
+        val cloudId = memory.cloudId.ifBlank { return }
         viewModelScope.launch {
-            repository.setMemoryFavorite(memory.id, !memory.isFavorite)
+            repository.setMemoryFavorite(coupleId, cloudId, !memory.isFavorite)
         }
     }
 
-    fun deleteMemory(id: Long) {
+    fun deleteMemory(memory: MemoryPhoto) {
+        val coupleId = uiState.value.coupleId.ifBlank { return }
+        val cloudId = memory.cloudId.ifBlank { return }
         viewModelScope.launch {
-            repository.deleteMemory(id)
-            _toastMessage.tryEmit("Fotoğraf albümden kaldırıldı")
+            val res = repository.deleteMemory(coupleId, cloudId)
+            res.onSuccess { _toastMessage.tryEmit("Fotoğraf ortak albümden kaldırıldı") }
+                .onFailure { _toastMessage.tryEmit("Fotoğraf silinemedi") }
         }
+    }
+
+    private data class CoreSnapshot(
+        val now: Long,
+        val theme: AppThemeMode,
+        val couple: CloudCoupleSpace?,
+        val levels: List<MilestoneLevel>,
+        val memories: List<MemoryPhoto>,
+    )
+
+    companion object {
+        private const val TAG = "BizimHikayeVM"
     }
 }

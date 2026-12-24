@@ -83,6 +83,7 @@ data class LevelUiModel(
 
 data class MemoryPhoto(
     val id: Long = 0,
+    val cloudId: String = "",
     val filePath: String,
     val caption: String,
     val location: String,

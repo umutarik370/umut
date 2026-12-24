@@ -84,9 +84,9 @@ import com.example.model.MemoryPhoto
 import com.example.model.TimeCalculator
 import com.example.ui.BizimHikayeUiState
 import com.example.ui.components.PolaroidMemoryCard
+import com.example.ui.components.decodeImageModel
 import com.example.ui.theme.GoldShimmerLight
 import com.example.ui.theme.HeartCrimson
-import java.io.File
 
 private const val FILTER_ALL = "__ALL__"
 private const val FILTER_FAV = "__FAV__"
@@ -367,7 +367,9 @@ fun AddOrEditMemoryDialog(
     var isFavorite by remember { mutableStateOf(existingMemory?.isFavorite ?: false) }
     var showDatePicker by remember { mutableStateOf(false) }
 
-    val modelToPreview: Any? = photoUri ?: existingMemory?.filePath?.let { File(it) }
+    val modelToPreview: Any? = remember(photoUri, existingMemory?.filePath) {
+        photoUri ?: decodeImageModel(existingMemory?.filePath)
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -608,8 +610,9 @@ fun MemoryViewerDialog(
                             .clip(RoundedCornerShape(16.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainer),
                     ) {
+                        val viewerModel = remember(memory.filePath) { decodeImageModel(memory.filePath) }
                         AsyncImage(
-                            model = File(memory.filePath),
+                            model = viewerModel,
                             contentDescription = memory.caption.ifBlank { "Anı fotoğrafı" },
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),

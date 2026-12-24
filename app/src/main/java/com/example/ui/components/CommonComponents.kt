@@ -90,9 +90,22 @@ import com.example.ui.theme.GoldShimmerLight
 import com.example.ui.theme.HeartCrimson
 import com.example.ui.theme.PolaroidCream
 import com.example.ui.theme.PolaroidCreamDark
+import android.util.Base64
 import java.io.File
 import kotlin.math.cos
 import kotlin.math.sin
+
+fun decodeImageModel(source: String?): Any? {
+    if (source.isNullOrBlank()) return null
+    if (source.startsWith("data:image/")) {
+        val commaIndex = source.indexOf(',')
+        if (commaIndex == -1) return null
+        return runCatching {
+            Base64.decode(source.substring(commaIndex + 1), Base64.DEFAULT)
+        }.getOrNull()
+    }
+    return File(source).takeIf { it.exists() }
+}
 
 fun levelIconForKey(iconKey: String): ImageVector = when (iconKey) {
     "spark" -> Icons.Rounded.AutoAwesome
@@ -128,8 +141,8 @@ fun HeroCoverImage(
     contentDescription: String,
     modifier: Modifier = Modifier,
 ) {
-    val file = remember(coverPhotoPath) {
-        coverPhotoPath?.let { File(it) }?.takeIf { it.exists() }
+    val imageModel = remember(coverPhotoPath) {
+        decodeImageModel(coverPhotoPath)
     }
     val previewPainter = if (LocalInspectionMode.current) {
         painterResource(R.drawable.img_couple_hero)
@@ -138,7 +151,7 @@ fun HeroCoverImage(
     }
 
     AsyncImage(
-        model = file ?: R.drawable.img_couple_hero,
+        model = imageModel ?: R.drawable.img_couple_hero,
         contentDescription = contentDescription,
         placeholder = previewPainter,
         error = painterResource(R.drawable.img_couple_hero),
@@ -288,8 +301,9 @@ fun PolaroidMemoryCard(
                     .clip(RoundedCornerShape(8.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainer),
             ) {
+                val photoModel = remember(memory.filePath) { decodeImageModel(memory.filePath) }
                 AsyncImage(
-                    model = File(memory.filePath),
+                    model = photoModel,
                     contentDescription = memory.caption.ifBlank { "Anı fotoğrafı" },
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

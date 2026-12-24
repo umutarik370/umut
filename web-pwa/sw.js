@@ -1,4 +1,4 @@
-const CACHE_NAME = "bizim-hikaye-v2";
+const CACHE_NAME = "bizim-hikaye-v3";
 const APP_ASSETS = [
   "./",
   "./index.html",
@@ -30,6 +30,10 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
+  const url = new URL(event.request.url);
+  // Never intercept Firebase Auth, Firestore, gstatic, or Google Fonts traffic
+  if (url.origin !== self.location.origin) return;
+
   event.respondWith(
     caches.match(event.request).then((cached) => {
       if (cached) return cached;
