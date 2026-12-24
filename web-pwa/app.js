@@ -375,7 +375,7 @@ async function backfillMemberUids(coupleId, targetMemberUids) {
 
 async function joinCoupleByCode(rawCode) {
   if (!state.user) return;
-  const code = String(rawCode || "").trim().toUpperCase();
+  const code = String(rawCode || "").trim().toUpperCase().replace(/\s+/g, "");
   if (code.length < 4 || !/^[A-Z0-9_-]+$/.test(code)) {
     showToast("Geçerli bir eşleşme kodu girin");
     return;
@@ -389,12 +389,14 @@ async function joinCoupleByCode(rawCode) {
   state.syncError = null;
   render();
 
+  let step = "okuma";
   try {
     const uid = state.user.uid;
+    const displayName = (state.user.displayName || (state.user.email ? state.user.email.split("@")[0] : "") || "Sevgilim").slice(0, 60);
     const coupleRef = doc(db, "couples", code);
     const snap = await getDoc(coupleRef);
     if (!snap.exists()) {
-      showToast("Bu kodla bir hikaye alanı bulunamadı");
+      showToast("Bu kodla bir hikaye alanı bulunamadı. Kodu kontrol edin.");
       return;
     }
     const existingMembers = Array.isArray(snap.data().memberUids) ? snap.data().memberUids : [];
@@ -403,20 +405,40 @@ async function joinCoupleByCode(rawCode) {
         showToast("Bu ortak alan zaten 2 kişi ile dolu");
         return;
       }
+      step = "eşleşme";
       const nextMembers = [...existingMembers, uid];
       await updateDoc(coupleRef, {
         memberUids: nextMembers,
         updatedAt: serverTimestamp(),
       });
     }
-    await updateDoc(doc(db, "users", uid), {
-      coupleId: code,
-      updatedAt: serverTimestamp(),
-    });
+    step = "profil";
+    const userRef = doc(db, "users", uid);
+    const userSnap = await getDoc(userRef);
+    if (userSnap.exists()) {
+      await updateDoc(userRef, {
+        coupleId: code,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(userRef, {
+        userId: uid,
+        displayName,
+        coupleId: code,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
     showToast("Eşleşme tamamlandı! Ortak hikayeniz senkronize ediliyor.");
   } catch (err) {
-    console.error("Join failed:", err);
-    showToast(err && err.code === "permission-denied" ? "Bu koda erişim izni yok" : "Kod ile bağlanılamadı");
+    console.error("Join failed at step:", step, err);
+    if (err && err.code === "permission-denied") {
+      state.syncError = `Erişim reddedildi (${step}). Kod zaten 2 kişiyle eşleşmiş veya hatalı olabilir.`;
+      showToast("Bu koda erişim izni yok (kod dolu veya hatalı olabilir)");
+    } else {
+      state.syncError = (err && err.message) || "Kod ile bağlanılamadı";
+      showToast("Kod ile bağlanılamadı");
+    }
   } finally {
     state.isJoining = false;
     render();

@@ -115,10 +115,10 @@ service cloud.firestore {
 
     // --- /couples/{coupleId} (shared up to 2 paired partners) ---
     match /couples/{coupleId} {
-      // Allow get for existing members OR a signed-in partner holding the secret code when a seat is open
+      // Allow get for non-existent codes (collision/typo check), existing members, OR a signed-in partner when a seat is open
       allow get: if isSignedIn() &&
                     isValidId(coupleId) &&
-                    (request.auth.uid in existing().memberUids || existing().memberUids.size() < 2);
+                    (resource == null || request.auth.uid in resource.data.memberUids || resource.data.memberUids.size() < 2);
 
       // List strictly restricted to documents where caller is a member
       allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);

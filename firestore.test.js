@@ -128,6 +128,10 @@ test("Couple create, partner join (max 2), intruder block, and unfiltered list b
     })
   );
 
+  // Bob checking a non-existent code should return exists() === false, NOT permission-denied
+  const missingSnap = await assertSucceeds(bobDb.collection("couples").doc("NOPE99").get());
+  if (missingSnap.exists) throw new Error("Expected NOPE99 to not exist");
+
   // Bob joins with secret code (1 -> 2)
   await assertSucceeds(bobDb.collection("couples").doc(COUPLE_ID).get());
   await assertSucceeds(
