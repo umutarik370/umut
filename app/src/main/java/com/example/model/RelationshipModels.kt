@@ -93,6 +93,62 @@ data class MemoryPhoto(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
+enum class NoteMood(val key: String, val label: String, val emoji: String) {
+    LOVE("love", "Aşk", "♥"),
+    MISS("miss", "Özledim", "💭"),
+    SMILE("smile", "Gülümse", "😊"),
+    HUG("hug", "Sarıl", "🤗"),
+    KISS("kiss", "Öpücük", "😘"),
+    STAR("star", "İyi ki", "✨");
+
+    companion object {
+        fun fromKey(key: String): NoteMood = entries.firstOrNull { it.key == key } ?: LOVE
+    }
+}
+
+enum class NoteDurationOption(val minutes: Long, val label: String, val shortLabel: String) {
+    TEN_MINUTES(10L, "10 Dakika", "10 dk"),
+    ONE_HOUR(60L, "1 Saat", "1 saat"),
+    SIX_HOURS(360L, "6 Saat", "6 saat"),
+    ONE_DAY(1440L, "24 Saat", "24 saat"),
+    ONE_WEEK(10080L, "1 Hafta", "1 hafta"),
+    PERMANENT(0L, "Kalıcı", "Kalıcı"),
+}
+
+data class CoupleNote(
+    val id: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val message: String = "",
+    val mood: NoteMood = NoteMood.LOVE,
+    val durationMinutes: Long = 0L,
+    val expiresAtMillis: Long = 0L,
+    val isPinned: Boolean = false,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+) {
+    val isPermanent: Boolean get() = durationMinutes <= 0L || expiresAtMillis <= 0L
+
+    fun isExpired(nowMillis: Long): Boolean = !isPermanent && nowMillis >= expiresAtMillis
+
+    fun remainingSeconds(nowMillis: Long): Long =
+        if (isPermanent) Long.MAX_VALUE else ((expiresAtMillis - nowMillis) / 1000L).coerceAtLeast(0L)
+
+    fun progressRemaining(nowMillis: Long): Float {
+        if (isPermanent) return 1f
+        val totalMs = (durationMinutes * 60_000L).coerceAtLeast(1L)
+        return ((expiresAtMillis - nowMillis).toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    }
+}
+
+data class NoteReply(
+    val id: String = "",
+    val noteId: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val message: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+)
+
 object TimeCalculator {
     private const val SECONDS_PER_MINUTE = 60L
     private const val SECONDS_PER_HOUR = 3600L

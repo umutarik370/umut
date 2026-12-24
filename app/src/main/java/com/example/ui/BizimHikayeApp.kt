@@ -1,7 +1,9 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Application
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,9 +19,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.Badge
@@ -61,6 +65,7 @@ import com.example.data.PhotoStorageManager
 import com.example.data.SettingsDataStore
 import com.example.model.AppThemeMode
 import com.example.model.MemoryPhoto
+import com.example.notifications.NoteNotificationHelper
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutFromFirebase
 import com.example.ui.components.CelebrationDialog
@@ -69,6 +74,7 @@ import com.example.ui.screens.AlbumScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LevelsScreen
 import com.example.ui.screens.MemoryViewerDialog
+import com.example.ui.screens.NotesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.BizimHikayeTheme
 import com.example.ui.theme.HeartCrimson
@@ -89,6 +95,7 @@ enum class AppRoute(
 ) {
     HOME(R.string.nav_home, Icons.Rounded.Favorite, Icons.Outlined.FavoriteBorder, "nav_home"),
     LEVELS(R.string.nav_levels, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_levels"),
+    NOTES(R.string.nav_notes, Icons.Rounded.EditNote, Icons.Outlined.EditNote, "nav_notes"),
     ALBUM(R.string.nav_album, Icons.Rounded.PhotoLibrary, Icons.Outlined.PhotoLibrary, "nav_album"),
 }
 
@@ -99,7 +106,10 @@ private fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 }
 
 @Composable
-fun BizimHikayeApp() {
+fun BizimHikayeApp(
+    requestedTab: String? = null,
+    onRequestedTabHandled: () -> Unit = {},
+) {
     val currentUser by remember { Firebase.auth.authStateFlow() }
         .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
 
@@ -115,6 +125,8 @@ fun BizimHikayeApp() {
                 userDisplayName = user.displayName?.takeIf { it.isNotBlank() }
                     ?: user.email?.substringBefore('@')
                     ?: "Sevgilim",
+                requestedTab = requestedTab,
+                onRequestedTabHandled = onRequestedTabHandled,
             )
         }
     }
@@ -124,6 +136,8 @@ fun BizimHikayeApp() {
 private fun AuthenticatedBizimHikayeContent(
     userId: String,
     userDisplayName: String,
+    requestedTab: String?,
+    onRequestedTabHandled: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -140,6 +154,7 @@ private fun AuthenticatedBizimHikayeContent(
                     repository = CoupleCloudRepository(db = db, auth = Firebase.auth),
                     settingsStore = SettingsDataStore(app.applicationContext),
                     photoStorage = PhotoStorageManager(app.applicationContext),
+                    noteNotifier = NoteNotificationHelper(app.applicationContext),
                     currentUserId = userId,
                     currentUserDisplayName = userDisplayName,
                 )
@@ -149,6 +164,14 @@ private fun AuthenticatedBizimHikayeContent(
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val celebrationLevel by viewModel.celebrationLevel.collectAsStateWithLifecycle()
+    val notifier = remember(context) { NoteNotificationHelper(context.applicationContext) }
+    var notificationsEnabled by remember { mutableStateOf(notifier.hasNotificationPermission()) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notificationsEnabled = granted || notifier.hasNotificationPermission()
+    }
 
     val isDark = when (uiState.settings.themeMode) {
         AppThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -158,6 +181,14 @@ private fun AuthenticatedBizimHikayeContent(
 
     var currentRoute by remember { mutableStateOf(AppRoute.HOME) }
     var showSettings by remember { mutableStateOf(false) }
+
+    LaunchedEffect(requestedTab) {
+        if (requestedTab == NoteNotificationHelper.TAB_NOTES) {
+            showSettings = false
+            currentRoute = AppRoute.NOTES
+            onRequestedTabHandled()
+        }
+    }
 
     // Memory dialog & Photo Picker state
     var pendingPhotoUri by remember { mutableStateOf<Uri?>(null) }
@@ -233,10 +264,10 @@ private fun AuthenticatedBizimHikayeContent(
                         ) {
                             AppRoute.entries.forEach { route ->
                                 val selected = currentRoute == route
-                                val readyCount = if (route == AppRoute.LEVELS) {
-                                    uiState.readyToClaimLevels.size
-                                } else {
-                                    0
+                                val readyCount = when (route) {
+                                    AppRoute.LEVELS -> uiState.readyToClaimLevels.size
+                                    AppRoute.NOTES -> uiState.notes.count { it.authorId != uiState.currentUserId }
+                                    else -> 0
                                 }
                                 NavigationBarItem(
                                     selected = selected,
@@ -285,10 +316,10 @@ private fun AuthenticatedBizimHikayeContent(
                         ) {
                             AppRoute.entries.forEach { route ->
                                 val selected = currentRoute == route
-                                val readyCount = if (route == AppRoute.LEVELS) {
-                                    uiState.readyToClaimLevels.size
-                                } else {
-                                    0
+                                val readyCount = when (route) {
+                                    AppRoute.LEVELS -> uiState.readyToClaimLevels.size
+                                    AppRoute.NOTES -> uiState.notes.count { it.authorId != uiState.currentUserId }
+                                    else -> 0
                                 }
                                 NavigationRailItem(
                                     selected = selected,
@@ -368,6 +399,23 @@ private fun AuthenticatedBizimHikayeContent(
                                     onDeleteCustomLevel = { viewModel.deleteCustomLevel(it) },
                                     onAddPhotoForLevel = { levelId -> launchMemoryPicker(levelId) },
                                     onSelectMemory = { viewingMemory = it },
+                                    contentPadding = screenPadding,
+                                )
+                                AppRoute.NOTES -> NotesScreen(
+                                    uiState = uiState,
+                                    notificationsEnabled = notificationsEnabled,
+                                    onRequestNotifications = {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    },
+                                    onAddNote = { msg, mood, minutes, pinned ->
+                                        viewModel.addNote(msg, mood, minutes, pinned)
+                                    },
+                                    onTogglePin = { viewModel.toggleNotePinned(it) },
+                                    onDeleteNote = { viewModel.deleteNote(it) },
+                                    onAddReply = { note, msg -> viewModel.addNoteReply(note, msg) },
+                                    onDeleteReply = { reply -> viewModel.deleteNoteReply(reply) },
                                     contentPadding = screenPadding,
                                 )
                                 AppRoute.ALBUM -> AlbumScreen(

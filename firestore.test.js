@@ -359,3 +359,146 @@ test("Atomic single-batch couple + seeded level + user profile creation succeeds
   await assertSucceeds(batch.commit());
 });
 
+test("Notes: timed & permanent shared CRUD, pin, backfill, author check, and Eve blocked", async () => {
+  await seedCouple([ALICE, BOB]);
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE).firestore();
+  const ts = pastDate(3000);
+
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("notes").doc("note_1").set({
+      memberUids: [ALICE, BOB],
+      authorId: ALICE,
+      authorName: "Umut",
+      message: "Seni çok özledim sevgilim!",
+      mood: "miss",
+      durationMinutes: 10,
+      expiresAtMillis: Date.now() + 600000,
+      pinned: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Permanent note
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("notes").doc("note_2").set({
+      memberUids: [ALICE, BOB],
+      authorId: BOB,
+      authorName: "Sevgilim",
+      message: "İyi ki varsın!",
+      mood: "love",
+      durationMinutes: 0,
+      expiresAtMillis: 0,
+      pinned: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Filtered list works; unfiltered list blocked
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("notes").where("memberUids", "array-contains", BOB).get()
+  );
+  await assertFails(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("notes").get()
+  );
+
+  // Partner can pin/unpin
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("notes").doc("note_1").update({
+      pinned: true,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Cannot spoof authorId
+  await assertFails(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("notes").doc("note_1").update({
+      authorId: BOB,
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Eve blocked
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("notes").doc("note_1").get()
+  );
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("notes").doc("note_1").delete()
+  );
+
+  // Paired partner can delete
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("notes").doc("note_1").delete()
+  );
+});
+
+test("NoteReplies: shared create, filtered list, backfill, author check, and Eve blocked", async () => {
+  await seedCouple([ALICE, BOB]);
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE).firestore();
+  const ts = pastDate(2000);
+
+  await assertSucceeds(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("noteReplies").doc("reply_1").set({
+      memberUids: [ALICE, BOB],
+      noteId: "note_1",
+      authorId: BOB,
+      authorName: "Sevgilim",
+      message: "Ben de seni çok özledim!",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Filtered list succeeds; unfiltered denied
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("noteReplies").where("memberUids", "array-contains", ALICE).get()
+  );
+  await assertFails(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("noteReplies").get()
+  );
+
+  // Author spoof rejected on create
+  await assertFails(
+    bobDb.collection("couples").doc(COUPLE_ID).collection("noteReplies").doc("reply_spoof").set({
+      memberUids: [ALICE, BOB],
+      noteId: "note_1",
+      authorId: ALICE,
+      authorName: "Fake",
+      message: "Spoof",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Extra shadow field rejected
+  await assertFails(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("noteReplies").doc("reply_bad").set({
+      memberUids: [ALICE, BOB],
+      noteId: "note_1",
+      authorId: ALICE,
+      authorName: "Umut",
+      message: "Hi",
+      extra: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Eve blocked
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("noteReplies").doc("reply_1").get()
+  );
+  await assertFails(
+    eveDb.collection("couples").doc(COUPLE_ID).collection("noteReplies").doc("reply_1").delete()
+  );
+
+  // Paired partner can delete reply
+  await assertSucceeds(
+    aliceDb.collection("couples").doc(COUPLE_ID).collection("noteReplies").doc("reply_1").delete()
+  );
+});

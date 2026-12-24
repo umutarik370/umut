@@ -95,6 +95,29 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidCoupleNote(data) {
+      return isValidMemberUids(data.memberUids) &&
+             data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 600 &&
+             data.mood is string && data.mood.size() >= 1 && data.mood.size() <= 24 &&
+             data.durationMinutes is int && data.durationMinutes >= 0 && data.durationMinutes <= 525600 &&
+             data.expiresAtMillis is int && data.expiresAtMillis >= 0 &&
+             data.pinned is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidNoteReply(data) {
+      return isValidMemberUids(data.memberUids) &&
+             data.noteId is string && isValidId(data.noteId) &&
+             data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     // --- /users/{userId} (strictly owner-isolated) ---
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
@@ -270,6 +293,99 @@ service cloud.firestore {
         allow delete: if isSignedIn() &&
                          isValidId(coupleId) &&
                          isValidId(memoryId) &&
+                         request.auth.uid in existing().memberUids &&
+                         isCoupleMember(coupleId);
+      }
+
+      // --- /couples/{coupleId}/notes/{noteId} (timed & permanent shared partner notes) ---
+      match /notes/{noteId} {
+        allow get: if isSignedIn() &&
+                      isValidId(coupleId) &&
+                      isValidId(noteId) &&
+                      (request.auth.uid in existing().memberUids);
+
+        // No get() inside list — relies on denormalized memberUids + arrayContains query
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+
+        allow create: if isSignedIn() &&
+                         isValidId(coupleId) &&
+                         isValidId(noteId) &&
+                         isValidCoupleNote(incoming()) &&
+                         incoming().authorId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'memberUids', 'authorId', 'authorName', 'message', 'mood',
+                           'durationMinutes', 'expiresAtMillis', 'pinned', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'memberUids', 'authorId', 'authorName', 'message', 'mood',
+                           'durationMinutes', 'expiresAtMillis', 'pinned', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isCoupleMember(coupleId) &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().memberUids == get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids;
+
+        allow update: if isSignedIn() &&
+                         isValidId(coupleId) &&
+                         isValidId(noteId) &&
+                         isValidCoupleNote(incoming()) &&
+                         incoming().authorId == existing().authorId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isCoupleMember(coupleId) && (
+                           (request.auth.uid in existing().memberUids &&
+                            incoming().memberUids == existing().memberUids &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'message', 'mood', 'pinned', 'durationMinutes', 'expiresAtMillis', 'updatedAt'
+                            ])) ||
+                           (incoming().memberUids == get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
+                         );
+
+        allow delete: if isSignedIn() &&
+                         isValidId(coupleId) &&
+                         isValidId(noteId) &&
+                         request.auth.uid in existing().memberUids &&
+                         isCoupleMember(coupleId);
+      }
+
+      // --- /couples/{coupleId}/noteReplies/{replyId} (replies to shared partner notes) ---
+      match /noteReplies/{replyId} {
+        allow get: if isSignedIn() &&
+                      isValidId(coupleId) &&
+                      isValidId(replyId) &&
+                      (request.auth.uid in existing().memberUids);
+
+        // No get() inside list — relies on denormalized memberUids + arrayContains query
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+
+        allow create: if isSignedIn() &&
+                         isValidId(coupleId) &&
+                         isValidId(replyId) &&
+                         isValidNoteReply(incoming()) &&
+                         incoming().authorId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'memberUids', 'noteId', 'authorId', 'authorName', 'message', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'memberUids', 'noteId', 'authorId', 'authorName', 'message', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isCoupleMember(coupleId) &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().memberUids == get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids;
+
+        allow update: if isSignedIn() &&
+                         isValidId(coupleId) &&
+                         isValidId(replyId) &&
+                         isValidNoteReply(incoming()) &&
+                         incoming().noteId == existing().noteId &&
+                         incoming().authorId == existing().authorId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isCoupleMember(coupleId) &&
+                         incoming().memberUids == get(/databases/$(database)/documents/couples/$(coupleId)).data.memberUids &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(coupleId) &&
+                         isValidId(replyId) &&
                          request.auth.uid in existing().memberUids &&
                          isCoupleMember(coupleId);
       }

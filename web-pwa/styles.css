@@ -1268,3 +1268,368 @@ button {
   font-weight: 600;
 }
 
+/* Timed & Permanent Partner Notes */
+.notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.note-card {
+  background: var(--surface);
+  border: 1px solid var(--outline-soft);
+  border-radius: 22px;
+  padding: 15px 15px 13px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.note-card.partner {
+  background: linear-gradient(180deg, var(--primary-container) 0%, var(--surface) 100%);
+  border-color: rgba(130, 40, 65, 0.25);
+}
+
+.note-card.pinned {
+  border: 1.5px solid var(--gold);
+}
+
+.note-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.note-author-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.note-mood-circle {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--surface-mid);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  flex-shrink: 0;
+}
+
+.note-card.partner .note-mood-circle {
+  background: rgba(255, 255, 255, 0.72);
+}
+
+[data-theme="dark"] .note-card.partner .note-mood-circle {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.note-author-meta {
+  min-width: 0;
+}
+
+.note-author-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.note-sub-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.note-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.note-action-btn {
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+}
+
+.note-action-btn.pinned {
+  color: var(--gold);
+}
+
+.note-action-btn.danger:hover,
+.note-action-btn.danger:active {
+  color: var(--error);
+}
+
+.note-body {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.note-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.note-badges {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.note-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+  font-variant-numeric: tabular-nums;
+}
+
+.note-timer.permanent {
+  background: var(--gold-container);
+  color: var(--on-gold-container);
+}
+
+.note-timer.urgent {
+  background: rgba(179, 38, 30, 0.14);
+  color: var(--error);
+}
+
+.note-pin-pill {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--gold);
+}
+
+.note-progress-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-high);
+  overflow: hidden;
+}
+
+.note-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 0.5s linear;
+}
+
+.note-progress-fill.urgent {
+  background: var(--error);
+}
+
+.note-composer-textarea {
+  width: 100%;
+  min-height: 112px;
+  resize: vertical;
+  border: 1px solid var(--outline);
+  background: var(--surface-low);
+  color: var(--text);
+  border-radius: 16px;
+  padding: 12px 14px;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+.note-char-counter {
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+.note-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.note-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--surface-low);
+  border: 1px solid var(--outline-soft);
+}
+
+.note-toggle-row input[type="checkbox"] {
+  width: 22px;
+  height: 22px;
+  accent-color: var(--primary);
+}
+
+.note-notif-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 18px;
+  background: var(--gold-container);
+  color: var(--on-gold-container);
+  border: 1px solid rgba(184, 134, 73, 0.45);
+}
+
+.note-notif-banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.note-notif-banner-text strong {
+  display: block;
+  font-size: 13px;
+}
+
+.note-notif-banner-text span {
+  display: block;
+  font-size: 11.5px;
+  opacity: 0.88;
+}
+
+.note-divider {
+  height: 1px;
+  background: var(--outline-soft);
+  margin-top: 2px;
+}
+
+.note-replies {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.note-reply-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 6px 8px 11px;
+  border-radius: 14px;
+  background: var(--surface-high);
+}
+
+.note-reply-item.partner {
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+}
+
+.note-reply-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.note-reply-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  margin-bottom: 2px;
+}
+
+.note-reply-meta span {
+  opacity: 0.72;
+}
+
+.note-reply-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.note-reply-del {
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  flex-shrink: 0;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.note-reply-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.note-reply-composer input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--outline);
+  background: var(--surface-low);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 10px 14px;
+  font-size: 13.5px;
+}
+
+.note-reply-send {
+  min-height: 40px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .note-reply-send {
+  color: #3f091b;
+}
+
+.note-reply-toggle-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.note-reply-toggle-btn {
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 6px 8px;
+  border-radius: 10px;
+}
+
+
+

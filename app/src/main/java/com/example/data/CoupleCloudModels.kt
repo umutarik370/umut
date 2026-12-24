@@ -65,3 +65,32 @@ data class CloudMemory(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
+
+@Keep
+@IgnoreExtraProperties
+data class CloudCoupleNote(
+    @DocumentId val id: String = "",
+    val memberUids: List<String> = emptyList(),
+    val authorId: String = "",
+    val authorName: String = "",
+    val message: String = "",
+    val mood: String = "love",
+    val durationMinutes: Long = 0L,
+    val expiresAtMillis: Long = 0L,
+    val pinned: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CloudNoteReply(
+    @DocumentId val id: String = "",
+    val memberUids: List<String> = emptyList(),
+    val noteId: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val message: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)

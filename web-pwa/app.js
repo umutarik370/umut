@@ -58,6 +58,28 @@ const ICON_MAP = {
   trophy: "🏆",
 };
 
+const NOTE_MOODS = [
+  { key: "love", label: "Aşk", emoji: "♥" },
+  { key: "miss", label: "Özledim", emoji: "💭" },
+  { key: "smile", label: "Gülümse", emoji: "😊" },
+  { key: "hug", label: "Sarıl", emoji: "🤗" },
+  { key: "kiss", label: "Öpücük", emoji: "😘" },
+  { key: "star", label: "İyi ki", emoji: "✨" },
+];
+
+const NOTE_DURATIONS = [
+  { minutes: 10, label: "10 Dakika", shortLabel: "10 dk" },
+  { minutes: 60, label: "1 Saat", shortLabel: "1 saat" },
+  { minutes: 360, label: "6 Saat", shortLabel: "6 saat" },
+  { minutes: 1440, label: "24 Saat", shortLabel: "24 saat" },
+  { minutes: 10080, label: "1 Hafta", shortLabel: "1 hafta" },
+  { minutes: 0, label: "Kalıcı", shortLabel: "Kalıcı" },
+];
+
+function getMoodInfo(key) {
+  return NOTE_MOODS.find((m) => m.key === key) || NOTE_MOODS[0];
+}
+
 function defaultStartMillis() {
   const d = new Date();
   d.setDate(d.getDate() - 45);
@@ -205,6 +227,7 @@ const state = {
   tab: "home",
   showSettings: false,
   levelFilter: "all",
+  noteFilter: "all",
   albumFilter: "__ALL__",
   themeMode: loadThemeMode(),
   settings: {
@@ -216,6 +239,9 @@ const state = {
   },
   levels: [],
   memories: [],
+  notes: [],
+  noteReplies: [],
+  openReplyNoteIds: {},
   coverDataUrl: null,
   pendingLevelId: null,
 };
@@ -224,13 +250,90 @@ let unsubUser = null;
 let unsubCouple = null;
 let unsubLevels = null;
 let unsubMemories = null;
+let unsubNotes = null;
+let unsubNoteReplies = null;
 let activeCoupleListenerId = "";
 let lastBackfilledKey = "";
+const sessionStartedAtMillis = Date.now();
+const seenNoteIds = new Set();
+const seenReplyIds = new Set();
+const NOTIF_SEEN_KEY = "bizim_hikaye_notified_ids_v1";
+
+function loadNotifiedSet() {
+  try {
+    const raw = localStorage.getItem(NOTIF_SEEN_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch (_) {
+    return new Set();
+  }
+}
+
+function saveNotifiedSet(set) {
+  try {
+    const trimmed = Array.from(set).slice(-300);
+    localStorage.setItem(NOTIF_SEEN_KEY, JSON.stringify(trimmed));
+  } catch (_) { /* ignore */ }
+}
+
+const persistedNotifiedIds = loadNotifiedSet();
+
+function markNotified(id) {
+  persistedNotifiedIds.add(id);
+  saveNotifiedSet(persistedNotifiedIds);
+}
+
+function canUseNotifications() {
+  return typeof window !== "undefined" && "Notification" in window;
+}
+
+async function requestWebNotifications() {
+  if (!canUseNotifications()) {
+    showToast("Bu tarayıcı bildirimleri desteklemiyor");
+    return;
+  }
+  try {
+    const res = await Notification.requestPermission();
+    if (res === "granted") {
+      showToast("Not bildirimleri açıldı!");
+    } else if (res === "denied") {
+      showToast("Bildirim izni engellendi. Tarayıcı ayarlarından açabilirsin.");
+    }
+    render();
+  } catch (_) {
+    showToast("Bildirim izni alınamadı");
+  }
+}
+
+function fireBrowserNotification(keyId, title, body) {
+  if (persistedNotifiedIds.has(keyId)) return;
+  markNotified(keyId);
+  if (!canUseNotifications() || Notification.permission !== "granted") return;
+
+  const opts = {
+    body,
+    icon: "./assets/icon-192.png",
+    badge: "./assets/icon-192.png",
+    tag: keyId,
+    renotify: false,
+  };
+  if (navigator.serviceWorker && navigator.serviceWorker.ready) {
+    navigator.serviceWorker.ready
+      .then((reg) => reg.showNotification(title, opts))
+      .catch(() => {
+        try { new Notification(title, opts); } catch (_) { /* ignore */ }
+      });
+  } else {
+    try { new Notification(title, opts); } catch (_) { /* ignore */ }
+  }
+}
 
 function clearCoupleListeners() {
   if (unsubCouple) { unsubCouple(); unsubCouple = null; }
   if (unsubLevels) { unsubLevels(); unsubLevels = null; }
   if (unsubMemories) { unsubMemories(); unsubMemories = null; }
+  if (unsubNotes) { unsubNotes(); unsubNotes = null; }
+  if (unsubNoteReplies) { unsubNoteReplies(); unsubNoteReplies = null; }
   activeCoupleListenerId = "";
 }
 
@@ -375,9 +478,11 @@ async function backfillMemberUids(coupleId, targetMemberUids) {
   if (!state.user || targetMemberUids.length < 2) return;
   const uid = state.user.uid;
   try {
-    const [lvlSnap, memSnap] = await Promise.all([
+    const [lvlSnap, memSnap, noteSnap, replySnap] = await Promise.all([
       getDocs(query(collection(db, "couples", coupleId, "levels"), where("memberUids", "array-contains", uid))),
       getDocs(query(collection(db, "couples", coupleId, "memories"), where("memberUids", "array-contains", uid))),
+      getDocs(query(collection(db, "couples", coupleId, "notes"), where("memberUids", "array-contains", uid))),
+      getDocs(query(collection(db, "couples", coupleId, "noteReplies"), where("memberUids", "array-contains", uid))),
     ]);
 
     const sortedTarget = [...targetMemberUids].sort().join(",");
@@ -387,6 +492,14 @@ async function backfillMemberUids(coupleId, targetMemberUids) {
       if (curr !== sortedTarget) pendingRefs.push(d.ref);
     });
     memSnap.forEach((d) => {
+      const curr = Array.isArray(d.data().memberUids) ? [...d.data().memberUids].sort().join(",") : "";
+      if (curr !== sortedTarget) pendingRefs.push(d.ref);
+    });
+    noteSnap.forEach((d) => {
+      const curr = Array.isArray(d.data().memberUids) ? [...d.data().memberUids].sort().join(",") : "";
+      if (curr !== sortedTarget) pendingRefs.push(d.ref);
+    });
+    replySnap.forEach((d) => {
       const curr = Array.isArray(d.data().memberUids) ? [...d.data().memberUids].sort().join(",") : "";
       if (curr !== sortedTarget) pendingRefs.push(d.ref);
     });
@@ -571,14 +684,117 @@ function attachCoupleListeners(coupleId, uid) {
       render();
     }
   );
+
+  const notesQuery = query(collection(db, "couples", coupleId, "notes"), where("memberUids", "array-contains", uid));
+  unsubNotes = onSnapshot(
+    notesQuery,
+    (snap) => {
+      const items = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        const createdAtMillis = d.createdAt && typeof d.createdAt.toMillis === "function"
+          ? d.createdAt.toMillis()
+          : Date.now();
+        items.push({
+          id: docSnap.id,
+          authorId: d.authorId || "",
+          authorName: d.authorName || "Sevgilim",
+          message: d.message || "",
+          mood: d.mood || "love",
+          durationMinutes: Number(d.durationMinutes) || 0,
+          expiresAtMillis: Number(d.expiresAtMillis) || 0,
+          pinned: Boolean(d.pinned),
+          createdAtMillis,
+        });
+      });
+      items.sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return b.createdAtMillis - a.createdAtMillis;
+      });
+      const nowMs = Date.now();
+      items.forEach((note) => {
+        if (!seenNoteIds.has(note.id)) {
+          seenNoteIds.add(note.id);
+          const isFresh = note.createdAtMillis >= sessionStartedAtMillis - 10000;
+          if (note.authorId !== uid && !isNoteExpired(note, nowMs) && isFresh && !persistedNotifiedIds.has(`note_${note.id}`)) {
+            const mood = getMoodInfo(note.mood);
+            fireBrowserNotification(
+              `note_${note.id}`,
+              `${mood.emoji} ${note.authorName || "Sevgilin"} yeni bir not bıraktı`,
+              note.message
+            );
+            showToast(`${mood.emoji} ${note.authorName || "Sevgilin"} yeni bir not bıraktı!`);
+          } else {
+            markNotified(`note_${note.id}`);
+          }
+        }
+      });
+      state.notes = items;
+      render();
+    },
+    (err) => {
+      console.warn("Notes snapshot error:", err);
+      state.syncError = err.message || "Notlar yüklenemedi";
+      render();
+    }
+  );
+
+  const repliesQuery = query(collection(db, "couples", coupleId, "noteReplies"), where("memberUids", "array-contains", uid));
+  unsubNoteReplies = onSnapshot(
+    repliesQuery,
+    (snap) => {
+      const items = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        const createdAtMillis = d.createdAt && typeof d.createdAt.toMillis === "function"
+          ? d.createdAt.toMillis()
+          : Date.now();
+        items.push({
+          id: docSnap.id,
+          noteId: d.noteId || "",
+          authorId: d.authorId || "",
+          authorName: d.authorName || "Sevgilim",
+          message: d.message || "",
+          createdAtMillis,
+        });
+      });
+      items.sort((a, b) => a.createdAtMillis - b.createdAtMillis);
+      items.forEach((reply) => {
+        if (!seenReplyIds.has(reply.id)) {
+          seenReplyIds.add(reply.id);
+          const isFresh = reply.createdAtMillis >= sessionStartedAtMillis - 10000;
+          if (reply.authorId !== uid && isFresh && !persistedNotifiedIds.has(`rep_${reply.id}`)) {
+            fireBrowserNotification(
+              `rep_${reply.id}`,
+              `💌 ${reply.authorName || "Sevgilin"} notuna cevap yazdı`,
+              reply.message
+            );
+            showToast(`💌 ${reply.authorName || "Sevgilin"} notuna cevap yazdı!`);
+          } else {
+            markNotified(`rep_${reply.id}`);
+          }
+        }
+      });
+      state.noteReplies = items;
+      render();
+    },
+    (err) => {
+      console.warn("Note replies snapshot error:", err);
+    }
+  );
 }
 
 function startUserSession(user) {
   clearAllListeners();
+  seenNoteIds.clear();
+  seenReplyIds.clear();
   state.user = user;
   state.coupleId = "";
   state.levels = [];
   state.memories = [];
+  state.notes = [];
+  state.noteReplies = [];
+  state.openReplyNoteIds = {};
   state.coverDataUrl = null;
   state.syncError = null;
   render();
@@ -825,6 +1041,19 @@ function render() {
   } else {
     badge.classList.add("hidden");
   }
+
+  const activeNotes = getActiveNotes(now);
+  const partnerActiveCount = activeNotes.filter((n) => n.authorId !== state.user.uid).length;
+  const notesBadge = document.getElementById("nav-notes-badge");
+  if (notesBadge) {
+    if (partnerActiveCount > 0) {
+      notesBadge.textContent = String(partnerActiveCount);
+      notesBadge.classList.remove("hidden");
+    } else {
+      notesBadge.classList.add("hidden");
+    }
+  }
+
   const bottomNav = document.getElementById("bottom-nav");
   bottomNav.classList.toggle("hidden", state.showSettings);
   document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -843,6 +1072,8 @@ function render() {
     renderHome(main, elapsed, evaluated, current, nextLocked, readyLevels, unlockedCount);
   } else if (state.tab === "levels") {
     renderLevels(main, evaluated);
+  } else if (state.tab === "notes") {
+    renderNotes(main, activeNotes, now);
   } else {
     renderAlbum(main, evaluated);
   }
@@ -1085,6 +1316,539 @@ function renderLevels(root, evaluated) {
       ]),
     ]));
   });
+}
+
+function isNotePermanent(note) {
+  return note.durationMinutes <= 0 || note.expiresAtMillis <= 0;
+}
+
+function isNoteExpired(note, now) {
+  return !isNotePermanent(note) && now >= note.expiresAtMillis;
+}
+
+function getActiveNotes(now) {
+  return state.notes
+    .filter((n) => !isNoteExpired(n, now))
+    .sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.createdAtMillis - a.createdAtMillis;
+    });
+}
+
+function noteRemainingSeconds(note, now) {
+  if (isNotePermanent(note)) return Infinity;
+  return Math.max(0, Math.floor((note.expiresAtMillis - now) / 1000));
+}
+
+function noteProgressPct(note, now) {
+  if (isNotePermanent(note)) return 100;
+  const totalMs = Math.max(1, note.durationMinutes * 60000);
+  return Math.max(0, Math.min(100, ((note.expiresAtMillis - now) / totalMs) * 100));
+}
+
+function formatNoteCountdown(sec) {
+  if (!Number.isFinite(sec)) return "∞ Kalıcı";
+  if (sec <= 0) return "Süresi doldu";
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (d > 0) return `⏳ ${d}g ${h}sa kaldı`;
+  if (h > 0) return `⏳ ${h}sa ${String(m).padStart(2, "0")}dk kaldı`;
+  return `⏳ ${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")} kaldı`;
+}
+
+function formatNoteDurationLabel(minutes) {
+  if (!minutes || minutes <= 0) return "Kalıcı";
+  if (minutes % 10080 === 0) return `${minutes / 10080} hafta`;
+  if (minutes % 1440 === 0) return `${minutes / 1440} gün`;
+  if (minutes % 60 === 0) return `${minutes / 60} saat`;
+  return `${minutes} dk`;
+}
+
+function renderNotes(root, activeNotes, now) {
+  const timedCount = activeNotes.filter((n) => !isNotePermanent(n)).length;
+  const permCount = activeNotes.filter((n) => isNotePermanent(n)).length;
+  const pinnedCount = activeNotes.filter((n) => n.pinned).length;
+
+  root.appendChild(el("header", { class: "top-header" }, [
+    el("div", {}, [
+      el("h1", { class: "brand-title", text: "Notlarımız" }),
+      el("p", {
+        class: "brand-sub",
+        text: activeNotes.length === 0
+          ? "Süreli veya kalıcı aşk notları"
+          : `${activeNotes.length} aktif not · ${timedCount} süreli · ${permCount} kalıcı`,
+      }),
+    ]),
+    el("button", {
+      type: "button",
+      class: "btn-primary btn-pill",
+      style: "min-height:42px;font-size:13px;padding:0 16px",
+      text: "+ Not Bırak",
+      onClick: () => openAddNoteModal(),
+    }),
+  ]));
+
+  root.appendChild(el("div", { class: "chips-row" }, [
+    el("button", { type: "button", class: `chip ${state.noteFilter === "all" ? "active" : ""}`, text: `Tümü (${activeNotes.length})`, onClick: () => { state.noteFilter = "all"; render(); } }),
+    el("button", { type: "button", class: `chip ${state.noteFilter === "timed" ? "active" : ""}`, text: `Süreli (${timedCount})`, onClick: () => { state.noteFilter = "timed"; render(); } }),
+    el("button", { type: "button", class: `chip ${state.noteFilter === "permanent" ? "active" : ""}`, text: `Kalıcı (${permCount})`, onClick: () => { state.noteFilter = "permanent"; render(); } }),
+    el("button", { type: "button", class: `chip ${state.noteFilter === "pinned" ? "active" : ""}`, text: `Sabitlenen (${pinnedCount})`, onClick: () => { state.noteFilter = "pinned"; render(); } }),
+  ]));
+
+  if (canUseNotifications() && Notification.permission === "default") {
+    root.appendChild(el("div", { class: "note-notif-banner" }, [
+      el("span", { style: "font-size:20px", "aria-hidden": "true", text: "🔔" }),
+      el("div", { class: "note-notif-banner-text" }, [
+        el("strong", { text: "Not bildirimleri kapalı" }),
+        el("span", { text: "Sevgilin not veya cevap yazdığında anında haber al." }),
+      ]),
+      el("button", {
+        type: "button",
+        class: "btn-primary btn-pill",
+        style: "min-height:40px;padding:0 14px;font-size:12.5px",
+        text: "Aç",
+        onClick: requestWebNotifications,
+      }),
+    ]));
+  }
+
+  const list = state.noteFilter === "timed"
+    ? activeNotes.filter((n) => !isNotePermanent(n))
+    : state.noteFilter === "permanent"
+      ? activeNotes.filter((n) => isNotePermanent(n))
+      : state.noteFilter === "pinned"
+        ? activeNotes.filter((n) => n.pinned)
+        : activeNotes;
+
+  if (list.length === 0) {
+    root.appendChild(el("section", { class: "card empty-album-card" }, [
+      el("img", { src: "./assets/img_level_capsule.jpg", alt: "Aşk notları" }),
+      el("h2", {
+        class: "section-title",
+        style: "margin-top:16px",
+        text: activeNotes.length === 0 ? "Birbirinize ilk notu bırakın" : "Bu filtrede henüz not yok",
+      }),
+      el("p", {
+        style: "color:var(--text-muted);font-size:13px",
+        text: "10 dakikalık tatlı bir sürpriz, 1 saatlik bir özlem mesajı ya da sonsuza kadar kalacak bir not yazın.",
+      }),
+      el("button", {
+        type: "button",
+        class: "btn-primary btn-pill",
+        text: "İlk Notu Bırak",
+        onClick: () => openAddNoteModal(),
+      }),
+    ]));
+  } else {
+    const container = el("div", { class: "notes-list" });
+    list.forEach((note) => {
+      const mood = getMoodInfo(note.mood);
+      const isPartner = note.authorId !== state.user.uid;
+      const perm = isNotePermanent(note);
+      const remSec = noteRemainingSeconds(note, now);
+      const urgent = !perm && remSec <= 300;
+      const pct = noteProgressPct(note, now);
+      const timeText = new Date(note.createdAtMillis).toLocaleTimeString(TR, { hour: "2-digit", minute: "2-digit" });
+      const dateText = fmtDate(note.createdAtMillis, true);
+
+      const card = el("article", {
+        class: `note-card${isPartner ? " partner" : ""}${note.pinned ? " pinned" : ""}`,
+        "data-note-id": note.id,
+      }, [
+        el("div", { class: "note-head" }, [
+          el("div", { class: "note-author-wrap" }, [
+            el("div", { class: "note-mood-circle", "aria-hidden": "true", text: mood.emoji }),
+            el("div", { class: "note-author-meta" }, [
+              el("div", { class: "note-author-name", text: isPartner ? `${note.authorName} · Sevgilin` : `Sen (${note.authorName})` }),
+              el("div", { class: "note-sub-meta", text: `${mood.label} · ${dateText} ${timeText}` }),
+            ]),
+          ]),
+          el("div", { class: "note-actions" }, [
+            el("button", {
+              type: "button",
+              class: `note-action-btn${note.pinned ? " pinned" : ""}`,
+              "aria-label": note.pinned ? "Sabitlemeyi kaldır" : "Sabitle",
+              title: note.pinned ? "Sabitlemeyi kaldır" : "Sabitle",
+              text: note.pinned ? "★" : "☆",
+              onClick: () => toggleNotePinned(note),
+            }),
+            el("button", {
+              type: "button",
+              class: "note-action-btn danger",
+              "aria-label": "Notu sil",
+              title: "Notu sil",
+              text: "🗑",
+              onClick: () => confirmDeleteNote(note),
+            }),
+          ]),
+        ]),
+        el("p", { class: "note-body", text: note.message }),
+        el("div", { class: "note-footer" }, [
+          el("div", { class: "note-badges" }, [
+            el("span", {
+              class: `note-timer${perm ? " permanent" : ""}${urgent ? " urgent" : ""}`,
+              "data-note-rem-id": note.id,
+              text: perm ? "∞ Kalıcı Not" : formatNoteCountdown(remSec),
+            }),
+            el("div", { style: "display:flex;align-items:center;gap:8px" }, [
+              note.pinned ? el("span", { class: "note-pin-pill", text: "Sabitlendi" }) : null,
+              !perm ? el("span", { style: "font-size:11px;color:var(--text-muted)", text: formatNoteDurationLabel(note.durationMinutes) }) : null,
+            ]),
+          ]),
+          !perm ? el("div", { class: "note-progress-track" }, [
+            el("div", {
+              class: `note-progress-fill${urgent ? " urgent" : ""}`,
+              "data-note-bar-id": note.id,
+              style: `width:${pct.toFixed(1)}%`,
+            }),
+          ]) : null,
+        ]),
+        el("div", { class: "note-divider" }),
+        (() => {
+          const replies = state.noteReplies.filter((r) => r.noteId === note.id);
+          const composerOpen = Boolean(state.openReplyNoteIds[note.id]);
+          const wrapper = el("div", { style: "display:flex;flex-direction:column;gap:8px" });
+
+          if (replies.length > 0) {
+            const listNode = el("div", { class: "note-replies" });
+            replies.forEach((reply) => {
+              const replyIsPartner = reply.authorId !== state.user.uid;
+              const rTime = new Date(reply.createdAtMillis).toLocaleTimeString(TR, { hour: "2-digit", minute: "2-digit" });
+              listNode.appendChild(el("div", { class: `note-reply-item${replyIsPartner ? " partner" : ""}` }, [
+                el("div", { class: "note-reply-content" }, [
+                  el("div", { class: "note-reply-meta" }, [
+                    el("strong", { text: replyIsPartner ? reply.authorName : "Sen" }),
+                    el("span", { text: rTime }),
+                  ]),
+                  el("p", { class: "note-reply-text", text: reply.message }),
+                ]),
+                el("button", {
+                  type: "button",
+                  class: "note-reply-del",
+                  "aria-label": "Cevabı sil",
+                  title: "Cevabı sil",
+                  text: "✕",
+                  onClick: () => deleteNoteReply(reply),
+                }),
+              ]));
+            });
+            wrapper.appendChild(listNode);
+          }
+
+          if (composerOpen) {
+            const replyInput = el("input", {
+              type: "text",
+              maxlength: "400",
+              placeholder: "Cevabını yaz...",
+            });
+            const sendReply = async () => {
+              const msg = replyInput.value.trim();
+              if (!msg) return;
+              replyInput.disabled = true;
+              await addNoteReply(note, msg);
+              delete state.openReplyNoteIds[note.id];
+              render();
+            };
+            replyInput.addEventListener("keydown", (e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                sendReply();
+              }
+            });
+            wrapper.appendChild(el("div", { class: "note-reply-composer" }, [
+              replyInput,
+              el("button", {
+                type: "button",
+                class: "note-reply-send",
+                text: "Gönder",
+                onClick: sendReply,
+              }),
+            ]));
+          }
+
+          wrapper.appendChild(el("div", { class: "note-reply-toggle-row" }, [
+            el("button", {
+              type: "button",
+              class: "note-reply-toggle-btn",
+              text: composerOpen ? "Kapat" : (replies.length > 0 ? `↩ Cevap yaz (${replies.length})` : "↩ Cevap yaz"),
+              onClick: () => {
+                if (composerOpen) delete state.openReplyNoteIds[note.id];
+                else state.openReplyNoteIds[note.id] = true;
+                render();
+              },
+            }),
+          ]));
+
+          return wrapper;
+        })(),
+      ]);
+      container.appendChild(card);
+    });
+    root.appendChild(container);
+  }
+
+  document.body.appendChild(el("button", {
+    type: "button",
+    class: "fab",
+    "aria-label": "Yeni not bırak",
+    text: "+",
+    onClick: () => openAddNoteModal(),
+  }));
+}
+
+async function addNoteReply(note, message) {
+  if (!state.coupleId || !state.user) return;
+  try {
+    const replyId = randomDocId("rep");
+    const memberUids = state.memberUids.includes(state.user.uid)
+      ? [...new Set(state.memberUids)].slice(0, 2)
+      : [state.user.uid];
+    const rawAuthor = (state.user.displayName || state.settings.partnerOne || "Sevgilim").trim();
+    const authorName = (rawAuthor.split(" ")[0] || rawAuthor).slice(0, 40);
+    await setDoc(doc(db, "couples", state.coupleId, "noteReplies", replyId), {
+      memberUids,
+      noteId: note.id,
+      authorId: state.user.uid,
+      authorName,
+      message: message.slice(0, 400),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    showToast("Cevabın gönderildi");
+  } catch (err) {
+    console.warn("addNoteReply error:", err);
+    showToast("Cevap gönderilemedi");
+  }
+}
+
+async function deleteNoteReply(reply) {
+  if (!state.coupleId) return;
+  try {
+    await deleteDoc(doc(db, "couples", state.coupleId, "noteReplies", reply.id));
+  } catch (err) {
+    console.warn("deleteNoteReply error:", err);
+    showToast("Cevap silinemedi");
+  }
+}
+
+async function toggleNotePinned(note) {
+  if (!state.coupleId) return;
+  try {
+    await updateDoc(doc(db, "couples", state.coupleId, "notes", note.id), {
+      pinned: !note.pinned,
+      updatedAt: serverTimestamp(),
+    });
+    showToast(!note.pinned ? "Not sabitlendi" : "Sabitleme kaldırıldı");
+  } catch (err) {
+    console.warn("toggleNotePinned error:", err);
+    showToast("Not güncellenemedi");
+  }
+}
+
+function confirmDeleteNote(note) {
+  showModal(el("div", { class: "modal-card" }, [
+    el("h2", { style: "margin:0 0 8px;font-family:var(--font-display);font-size:22px", text: "Notu Sil" }),
+    el("p", { style: "margin:0 0 18px;font-size:13.5px;color:var(--text-muted)", text: "Bu not ve tüm cevapları hem senin hem sevgilinin ekranından silinecek. Emin misin?" }),
+    el("div", { class: "btn-row" }, [
+      el("button", { type: "button", class: "btn-outline", text: "Vazgeç", onClick: closeModal }),
+      el("button", {
+        type: "button",
+        class: "btn-danger",
+        text: "Sil",
+        onClick: async () => {
+          if (!state.coupleId) return;
+          try {
+            const matchingReplies = state.noteReplies.filter((r) => r.noteId === note.id);
+            if (matchingReplies.length > 0) {
+              const batch = writeBatch(db);
+              matchingReplies.forEach((r) => {
+                batch.delete(doc(db, "couples", state.coupleId, "noteReplies", r.id));
+              });
+              batch.delete(doc(db, "couples", state.coupleId, "notes", note.id));
+              await batch.commit();
+            } else {
+              await deleteDoc(doc(db, "couples", state.coupleId, "notes", note.id));
+            }
+            closeModal();
+            showToast("Not silindi");
+          } catch (err) {
+            console.warn("deleteNote error:", err);
+            showToast("Not silinemedi");
+          }
+        },
+      }),
+    ]),
+  ]));
+}
+
+function openAddNoteModal() {
+  let selectedMood = "love";
+  let selectedDuration = 60; // 1 saat default
+  let useCustom = false;
+  let saving = false;
+
+  const textarea = el("textarea", {
+    class: "note-composer-textarea",
+    maxlength: "600",
+    placeholder: "Sevgiline küçük bir sürpriz, özlem mesajı ya da kalıcı bir not yaz...",
+  });
+  const counter = el("div", { class: "note-char-counter", text: "0/600" });
+  textarea.addEventListener("input", () => {
+    counter.textContent = `${textarea.value.length}/600`;
+  });
+
+  const moodContainer = el("div", { class: "note-chip-grid" });
+  const renderMoodChips = () => {
+    moodContainer.innerHTML = "";
+    NOTE_MOODS.forEach((m) => {
+      moodContainer.appendChild(el("button", {
+        type: "button",
+        class: `chip ${selectedMood === m.key ? "active" : ""}`,
+        text: `${m.emoji} ${m.label}`,
+        onClick: () => { selectedMood = m.key; renderMoodChips(); },
+      }));
+    });
+  };
+  renderMoodChips();
+
+  const customWrap = el("div", { class: "field hidden", style: "margin-top:8px" }, [
+    el("label", { text: "Özel süre (dakika, en fazla 1 yıl = 525600)" }),
+  ]);
+  const customInput = el("input", {
+    type: "number",
+    min: "1",
+    max: "525600",
+    step: "1",
+    value: "45",
+    placeholder: "Örn. 30",
+  });
+  customWrap.appendChild(customInput);
+
+  const durationContainer = el("div", { class: "note-chip-grid" });
+  const renderDurationChips = () => {
+    durationContainer.innerHTML = "";
+    NOTE_DURATIONS.forEach((d) => {
+      durationContainer.appendChild(el("button", {
+        type: "button",
+        class: `chip ${!useCustom && selectedDuration === d.minutes ? "active" : ""}`,
+        text: d.shortLabel,
+        onClick: () => {
+          useCustom = false;
+          selectedDuration = d.minutes;
+          customWrap.classList.add("hidden");
+          renderDurationChips();
+        },
+      }));
+    });
+    durationContainer.appendChild(el("button", {
+      type: "button",
+      class: `chip ${useCustom ? "active" : ""}`,
+      text: "Özel dk",
+      onClick: () => {
+        useCustom = true;
+        customWrap.classList.remove("hidden");
+        renderDurationChips();
+        customInput.focus();
+      },
+    }));
+  };
+  renderDurationChips();
+
+  const pinCheckbox = el("input", { type: "checkbox", id: "note-pin-toggle" });
+
+  const saveBtn = el("button", {
+    type: "button",
+    class: "btn-primary",
+    text: "Notu Bırak",
+    onClick: async () => {
+      if (saving || !state.coupleId || !state.user) return;
+      const message = textarea.value.trim();
+      if (!message) {
+        showToast("Lütfen bir not yaz");
+        textarea.focus();
+        return;
+      }
+
+      let durationMinutes = selectedDuration;
+      if (useCustom) {
+        const parsed = Math.floor(Number(customInput.value));
+        if (!Number.isFinite(parsed) || parsed < 1 || parsed > 525600) {
+          showToast("1 ile 525600 arasında geçerli bir dakika girin");
+          customInput.focus();
+          return;
+        }
+        durationMinutes = parsed;
+      }
+
+      saving = true;
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Gönderiliyor...";
+
+      try {
+        const noteId = randomDocId("note");
+        const memberUids = state.memberUids.includes(state.user.uid)
+          ? [...new Set(state.memberUids)].slice(0, 2)
+          : [state.user.uid];
+        const rawAuthor = (state.user.displayName || state.settings.partnerOne || "Sevgilim").trim();
+        const authorName = (rawAuthor.split(" ")[0] || rawAuthor).slice(0, 40);
+        const expiresAtMillis = durationMinutes > 0 ? Date.now() + durationMinutes * 60000 : 0;
+
+        await setDoc(doc(db, "couples", state.coupleId, "notes", noteId), {
+          memberUids,
+          authorId: state.user.uid,
+          authorName,
+          message: message.slice(0, 600),
+          mood: selectedMood,
+          durationMinutes,
+          expiresAtMillis,
+          pinned: Boolean(pinCheckbox.checked),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        closeModal();
+        showToast(durationMinutes > 0 ? `${formatNoteDurationLabel(durationMinutes)} süreli not bırakıldı` : "Kalıcı not bırakıldı");
+      } catch (err) {
+        console.warn("addNote error:", err);
+        showToast("Not gönderilemedi, bağlantınızı kontrol edin");
+        saving = false;
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Notu Bırak";
+      }
+    },
+  });
+
+  showModal(el("div", { class: "modal-card" }, [
+    el("h2", { style: "margin:0 0 4px;font-family:var(--font-display);font-size:24px", text: "Yeni Not Bırak" }),
+    el("p", { style: "margin:0 0 12px;font-size:12.5px;color:var(--text-muted)", text: "Süre dolduğunda süreli notlar otomatik olarak gizlenir." }),
+    el("div", { class: "field" }, [
+      el("label", { text: "Notun" }),
+      textarea,
+      counter,
+    ]),
+    el("div", { class: "field" }, [
+      el("label", { text: "Ruh hali" }),
+      moodContainer,
+    ]),
+    el("div", { class: "field" }, [
+      el("label", { text: "Görünme süresi" }),
+      durationContainer,
+      customWrap,
+    ]),
+    el("label", { class: "note-toggle-row", for: "note-pin-toggle" }, [
+      el("div", {}, [
+        el("strong", { style: "font-size:13.5px;display:block", text: "Notu üste sabitle" }),
+        el("span", { style: "font-size:11.5px;color:var(--text-muted)", text: "Listenin en üstünde öne çıkar" }),
+      ]),
+      pinCheckbox,
+    ]),
+    el("div", { class: "btn-row", style: "margin-top:14px" }, [
+      el("button", { type: "button", class: "btn-outline", text: "Vazgeç", onClick: closeModal }),
+      saveBtn,
+    ]),
+  ]));
 }
 
 function renderAlbum(root, evaluated) {
@@ -1764,6 +2528,43 @@ function tickCounter() {
     const target = evaluated.find((e) => e.level.id === elNode.getAttribute("data-rem-id"));
     if (target) elNode.textContent = fmtRemaining(target.remainingSeconds);
   });
+
+  // Update active partner notes badge & live note countdowns/bars
+  const activeNotes = getActiveNotes(now);
+  const partnerActiveCount = activeNotes.filter((n) => n.authorId !== state.user.uid).length;
+  const notesBadge = document.getElementById("nav-notes-badge");
+  if (notesBadge) {
+    if (partnerActiveCount > 0) {
+      notesBadge.textContent = String(partnerActiveCount);
+      notesBadge.classList.remove("hidden");
+    } else {
+      notesBadge.classList.add("hidden");
+    }
+  }
+
+  let expiredVisible = false;
+  document.querySelectorAll("[data-note-rem-id]").forEach((elNode) => {
+    const noteId = elNode.getAttribute("data-note-rem-id");
+    const note = state.notes.find((n) => n.id === noteId);
+    if (!note || isNoteExpired(note, now)) {
+      expiredVisible = true;
+      return;
+    }
+    if (!isNotePermanent(note)) {
+      const remSec = noteRemainingSeconds(note, now);
+      const urgent = remSec <= 300;
+      elNode.textContent = formatNoteCountdown(remSec);
+      elNode.classList.toggle("urgent", urgent);
+      const bar = document.querySelector(`[data-note-bar-id="${noteId}"]`);
+      if (bar) {
+        bar.style.width = `${noteProgressPct(note, now).toFixed(1)}%`;
+        bar.classList.toggle("urgent", urgent);
+      }
+    }
+  });
+  if (expiredVisible && state.tab === "notes") {
+    render();
+  }
 }
 
 // Listeners
@@ -1808,6 +2609,16 @@ document.getElementById("cover-file-input").addEventListener("change", async (e)
 
 async function init() {
   applyTheme();
+  if (window.location.hash === "#notes") {
+    state.tab = "notes";
+  }
+  window.addEventListener("hashchange", () => {
+    if (window.location.hash === "#notes") {
+      state.tab = "notes";
+      state.showSettings = false;
+      render();
+    }
+  });
   render();
   setInterval(tickCounter, 1000);
 
@@ -1832,6 +2643,9 @@ async function init() {
       state.memberUids = [];
       state.levels = [];
       state.memories = [];
+      state.notes = [];
+      state.noteReplies = [];
+      state.openReplyNoteIds = {};
       state.coverDataUrl = null;
       render();
     }
@@ -1839,6 +2653,13 @@ async function init() {
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      if (event.data && event.data.type === "OPEN_TAB" && event.data.tab === "notes") {
+        state.tab = "notes";
+        state.showSettings = false;
+        render();
+      }
+    });
   }
 }
 

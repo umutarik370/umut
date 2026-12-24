@@ -1,7 +1,10 @@
 package com.example.data
 
+import com.example.model.CoupleNote
 import com.example.model.MemoryPhoto
 import com.example.model.MilestoneLevel
+import com.example.model.NoteMood
+import com.example.model.NoteReply
 import com.example.model.RelationshipSettings
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -127,6 +130,56 @@ class CoupleCloudRepository(
                     snapshot.toObjects(CloudMemory::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .map { it.toDomain() }
                         .sortedByDescending { it.dateEpochMillis }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeNotes(coupleId: String, uid: String): Flow<List<CoupleNote>> = flow {
+        val path = "couples/$coupleId/notes"
+        emitAll(
+            db.collection("couples").document(coupleId).collection("notes")
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(CloudCoupleNote::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .map { it.toDomain() }
+                        .sortedWith(compareByDescending<CoupleNote> { it.isPinned }.thenByDescending { it.createdAtMillis })
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeNoteReplies(coupleId: String, uid: String): Flow<List<NoteReply>> = flow {
+        val path = "couples/$coupleId/noteReplies"
+        emitAll(
+            db.collection("couples").document(coupleId).collection("noteReplies")
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(CloudNoteReply::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .map { it.toDomain() }
+                        .sortedBy { it.createdAtMillis }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -310,6 +363,28 @@ class CoupleCloudRepository(
             val memCol = db.collection("couples").document(coupleId).collection("memories")
             val memSnap = memCol.whereArrayContains("memberUids", uid).get().await()
             for (doc in memSnap.documents) {
+                val docMembers = (doc.get("memberUids") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                if (docMembers.toSet() != currentMembers.toSet()) {
+                    doc.reference.update(
+                        mapOf("memberUids" to currentMembers, "updatedAt" to FieldValue.serverTimestamp())
+                    ).await()
+                }
+            }
+
+            val notesCol = db.collection("couples").document(coupleId).collection("notes")
+            val notesSnap = notesCol.whereArrayContains("memberUids", uid).get().await()
+            for (doc in notesSnap.documents) {
+                val docMembers = (doc.get("memberUids") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                if (docMembers.toSet() != currentMembers.toSet()) {
+                    doc.reference.update(
+                        mapOf("memberUids" to currentMembers, "updatedAt" to FieldValue.serverTimestamp())
+                    ).await()
+                }
+            }
+
+            val repliesCol = db.collection("couples").document(coupleId).collection("noteReplies")
+            val repliesSnap = repliesCol.whereArrayContains("memberUids", uid).get().await()
+            for (doc in repliesSnap.documents) {
                 val docMembers = (doc.get("memberUids") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
                 if (docMembers.toSet() != currentMembers.toSet()) {
                     doc.reference.update(
@@ -563,6 +638,139 @@ class CoupleCloudRepository(
         }
     }
 
+    suspend fun addNote(
+        coupleId: String,
+        memberUids: List<String>,
+        authorName: String,
+        message: String,
+        mood: NoteMood,
+        durationMinutes: Long,
+        isPinned: Boolean,
+    ): Result<Unit> {
+        val noteId = "note_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val path = "couples/$coupleId/notes/$noteId"
+        return try {
+            val uid = requireUserId()
+            val cleanDuration = durationMinutes.coerceIn(0L, 525_600L)
+            val expiresAt = if (cleanDuration <= 0L) 0L else System.currentTimeMillis() + cleanDuration * 60_000L
+            db.document(path).set(
+                mapOf(
+                    "memberUids" to memberUids,
+                    "authorId" to uid,
+                    "authorName" to authorName.trim().ifBlank { "Sevgilim" }.take(40),
+                    "message" to message.trim().take(600),
+                    "mood" to mood.key,
+                    "durationMinutes" to cleanDuration,
+                    "expiresAtMillis" to expiresAt,
+                    "pinned" to isPinned,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setNotePinned(coupleId: String, noteId: String, pinned: Boolean): Result<Unit> {
+        val path = "couples/$coupleId/notes/$noteId"
+        return try {
+            requireUserId()
+            db.document(path).update(
+                mapOf(
+                    "pinned" to pinned,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteNote(coupleId: String, noteId: String): Result<Unit> {
+        val path = "couples/$coupleId/notes/$noteId"
+        return try {
+            val uid = requireUserId()
+            // Best-effort cleanup of replies belonging to this note
+            runCatching {
+                val repliesSnap = db.collection("couples").document(coupleId)
+                    .collection("noteReplies")
+                    .whereArrayContains("memberUids", uid)
+                    .get()
+                    .await()
+                val batch = db.batch()
+                var count = 0
+                for (doc in repliesSnap.documents) {
+                    if (doc.getString("noteId") == noteId) {
+                        batch.delete(doc.reference)
+                        count++
+                    }
+                }
+                if (count > 0) batch.commit().await()
+            }
+            db.document(path).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addNoteReply(
+        coupleId: String,
+        memberUids: List<String>,
+        noteId: String,
+        authorName: String,
+        message: String,
+    ): Result<Unit> {
+        val replyId = "rep_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val path = "couples/$coupleId/noteReplies/$replyId"
+        return try {
+            val uid = requireUserId()
+            db.document(path).set(
+                mapOf(
+                    "memberUids" to memberUids,
+                    "noteId" to noteId,
+                    "authorId" to uid,
+                    "authorName" to authorName.trim().ifBlank { "Sevgilim" }.take(40),
+                    "message" to message.trim().take(400),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteNoteReply(coupleId: String, replyId: String): Result<Unit> {
+        val path = "couples/$coupleId/noteReplies/$replyId"
+        return try {
+            requireUserId()
+            db.document(path).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     private fun CloudLevel.toDomain() = MilestoneLevel(
         id = id,
         levelNumber = levelNumber.toInt(),
@@ -586,5 +794,26 @@ class CoupleCloudRepository(
         levelId = levelId,
         isFavorite = favorite,
         createdAt = createdAt?.toDate()?.time ?: dateEpochMillis,
+    )
+
+    private fun CloudCoupleNote.toDomain() = CoupleNote(
+        id = id,
+        authorId = authorId,
+        authorName = authorName,
+        message = message,
+        mood = NoteMood.fromKey(mood),
+        durationMinutes = durationMinutes,
+        expiresAtMillis = expiresAtMillis,
+        isPinned = pinned,
+        createdAtMillis = createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+    )
+
+    private fun CloudNoteReply.toDomain() = NoteReply(
+        id = id,
+        noteId = noteId,
+        authorId = authorId,
+        authorName = authorName,
+        message = message,
+        createdAtMillis = createdAt?.toDate()?.time ?: System.currentTimeMillis(),
     )
 }

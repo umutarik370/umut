@@ -1,4 +1,4 @@
-const CACHE_NAME = "bizim-hikaye-v6";
+const CACHE_NAME = "bizim-hikaye-v8";
 const APP_ASSETS = [
   "./",
   "./index.html",
@@ -49,3 +49,19 @@ self.addEventListener("fetch", (event) => {
     })
   );
 });
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ("focus" in client) {
+          client.postMessage({ type: "OPEN_TAB", tab: "notes" });
+          return client.focus();
+        }
+      }
+      return self.clients.openWindow("./#notes");
+    })
+  );
+});
+
