@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -10,6 +11,8 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
@@ -239,6 +242,77 @@ class PhotoStorageManager(private val context: Context) {
                 file.delete()
             }
         }
+    }
+
+    suspend fun savePhotoToGallery(filePath: String, fileBaseName: String): Boolean = withContext(Dispatchers.IO) {
+        val bytes = readPhotoBytes(filePath) ?: return@withContext false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext false
+        runCatching {
+            val resolver = context.contentResolver
+            val safeName = buildExportFileName(fileBaseName)
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, safeName)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Bizim Hikayemiz")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return@withContext false
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                } ?: run {
+                    resolver.delete(uri, null, null)
+                    return@withContext false
+                }
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                true
+            } catch (e: Exception) {
+                resolver.delete(uri, null, null)
+                throw e
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed to save photo to MediaStore", e)
+        }.getOrDefault(false)
+    }
+
+    suspend fun savePhotoToUri(filePath: String, destUri: Uri): Boolean = withContext(Dispatchers.IO) {
+        val bytes = readPhotoBytes(filePath) ?: return@withContext false
+        runCatching {
+            context.contentResolver.openOutputStream(destUri)?.use { out ->
+                out.write(bytes)
+                true
+            } ?: false
+        }.onFailure { e ->
+            Log.w(TAG, "Failed to save photo to URI $destUri", e)
+        }.getOrDefault(false)
+    }
+
+    private fun readPhotoBytes(filePath: String): ByteArray? {
+        return runCatching {
+            if (filePath.startsWith("data:", ignoreCase = true)) {
+                val base64Part = filePath.substringAfter("base64,", "")
+                if (base64Part.isBlank()) return@runCatching null
+                Base64.decode(base64Part, Base64.DEFAULT)
+            } else {
+                val file = File(filePath)
+                if (file.exists()) file.readBytes() else null
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "Unable to read photo bytes for export", e)
+        }.getOrNull()
+    }
+
+    fun buildExportFileName(rawCaption: String): String {
+        val slug = rawCaption
+            .lowercase()
+            .replace(Regex("[^a-z0-9çğıöşü]+"), "-")
+            .trim('-')
+            .take(28)
+        val suffix = if (slug.isNotBlank()) "_$slug" else ""
+        return "bizim_hikayemiz_${System.currentTimeMillis()}$suffix.jpg"
     }
 
     private fun applyExifRotation(path: String, bitmap: Bitmap): Bitmap {

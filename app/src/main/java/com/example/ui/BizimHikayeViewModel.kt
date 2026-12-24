@@ -557,6 +557,27 @@ class BizimHikayeViewModel(
         }
     }
 
+    fun downloadMemory(memory: MemoryPhoto) {
+        viewModelScope.launch {
+            val ok = photoStorage.savePhotoToGallery(memory.filePath, memory.caption)
+            _toastMessage.tryEmit(
+                if (ok) "Fotoğraf galeriye kaydedildi" else "Fotoğraf kaydedilemedi"
+            )
+        }
+    }
+
+    fun saveMemoryToUri(memory: MemoryPhoto, destUri: Uri) {
+        viewModelScope.launch {
+            val ok = photoStorage.savePhotoToUri(memory.filePath, destUri)
+            _toastMessage.tryEmit(
+                if (ok) "Fotoğraf kaydedildi" else "Fotoğraf kaydedilemedi"
+            )
+        }
+    }
+
+    fun exportFileNameFor(memory: MemoryPhoto): String =
+        photoStorage.buildExportFileName(memory.caption)
+
     fun addNote(
         message: String,
         mood: NoteMood,

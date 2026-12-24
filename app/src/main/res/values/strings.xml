@@ -12,6 +12,7 @@
     <string name="cd_unfavorite">Favorilerden çıkar</string>
     <string name="cd_delete">Sil</string>
     <string name="cd_edit">Düzenle</string>
+    <string name="cd_download">Fotoğrafı indir</string>
     <string name="cd_share">Paylaş</string>
     <string name="cd_close">Kapat</string>
     <string name="cd_level_unlocked">Açılmış seviye</string>

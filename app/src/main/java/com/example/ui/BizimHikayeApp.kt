@@ -195,6 +195,17 @@ private fun AuthenticatedBizimHikayeContent(
     var pendingLevelId by remember { mutableStateOf<String?>(null) }
     var viewingMemory by remember { mutableStateOf<MemoryPhoto?>(null) }
     var editingMemory by remember { mutableStateOf<MemoryPhoto?>(null) }
+    var pendingDownloadMemory by remember { mutableStateOf<MemoryPhoto?>(null) }
+
+    val savePhotoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/jpeg"),
+    ) { destUri ->
+        val target = pendingDownloadMemory
+        pendingDownloadMemory = null
+        if (destUri != null && target != null) {
+            viewModel.saveMemoryToUri(target, destUri)
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -507,6 +518,14 @@ private fun AuthenticatedBizimHikayeContent(
                     levelLabel = lvlLabel,
                     onDismiss = { viewingMemory = null },
                     onToggleFavorite = { viewModel.toggleMemoryFavorite(viewing) },
+                    onDownload = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            viewModel.downloadMemory(viewing)
+                        } else {
+                            pendingDownloadMemory = viewing
+                            savePhotoLauncher.launch(viewModel.exportFileNameFor(viewing))
+                        }
+                    },
                     onEdit = { editingMemory = viewing },
                     onDelete = {
                         viewModel.deleteMemory(viewing)

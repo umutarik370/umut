@@ -2511,12 +2511,71 @@ function openAddEditMemoryModal(dataUrl, existing) {
   ]));
 }
 
+function dataUrlToBlob(dataUrl) {
+  const parts = String(dataUrl || "").split(",");
+  if (parts.length < 2) return null;
+  const mimeMatch = parts[0].match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : "image/jpeg";
+  const binary = atob(parts[1]);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+function buildPhotoFilename(mem) {
+  const datePart = new Date(mem.dateMillis || Date.now()).toISOString().slice(0, 10);
+  const slug = String(mem.caption || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9çğıöşü]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 28);
+  return `bizim_hikayemiz_${datePart}${slug ? `_${slug}` : ""}.jpg`;
+}
+
+async function downloadMemoryPhoto(mem) {
+  try {
+    const blob = dataUrlToBlob(mem.dataUrl);
+    if (!blob) {
+      showToast("Fotoğraf indirilemedi");
+      return;
+    }
+    const filename = buildPhotoFilename(mem);
+    // On iOS Safari / standalone PWA, native share sheet lets the user tap "Görüntüyü Kaydet" directly to Photos
+    const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    if (isIOS && typeof File === "function" && navigator.canShare) {
+      const file = new File([blob], filename, { type: blob.type || "image/jpeg" });
+      if (navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: mem.caption || "Bizim Hikayemiz" });
+          return;
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+        }
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    showToast("Fotoğraf indirildi");
+  } catch (err) {
+    console.warn("downloadMemoryPhoto error:", err);
+    showToast("Fotoğraf indirilemedi");
+  }
+}
+
 function openMemoryViewer(mem, byId) {
   const lbl = mem.levelId && byId[mem.levelId] ? `Seviye ${byId[mem.levelId].level.levelNumber} · ${byId[mem.levelId].level.title}` : null;
   const meta = mem.location ? `${fmtDate(mem.dateMillis)} · ${mem.location}` : fmtDate(mem.dateMillis);
   const favBtn = el("button", {
     type: "button",
     class: "icon-btn",
+    "aria-label": mem.isFavorite ? "Favorilerden çıkar" : "Favorilere ekle",
     style: mem.isFavorite ? "color:var(--heart)" : "",
     text: mem.isFavorite ? "♥" : "♡",
     onClick: async () => {
@@ -2527,6 +2586,15 @@ function openMemoryViewer(mem, byId) {
       favBtn.style.color = next ? "var(--heart)" : "";
     },
   });
+  const downloadBtn = el("button", {
+    type: "button",
+    class: "icon-btn",
+    "aria-label": "Fotoğrafı indir",
+    title: "Fotoğrafı indir",
+    onClick: () => downloadMemoryPhoto(mem),
+  });
+  downloadBtn.innerHTML = `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>`;
+
   showModal(el("div", { class: "modal-card" }, [
     el("img", { src: mem.dataUrl, alt: mem.caption || "Anı fotoğrafı", class: "viewer-photo" }),
     lbl ? el("div", { style: "margin-top:10px" }, el("span", { class: "level-tag", style: "background:var(--gold-container);color:var(--on-gold-container)", text: lbl })) : null,
@@ -2534,6 +2602,7 @@ function openMemoryViewer(mem, byId) {
     el("p", { style: "margin:0 0 14px;font-size:13px;color:var(--text-muted)", text: meta }),
     el("div", { style: "display:flex;justify-content:space-around;align-items:center" }, [
       favBtn,
+      downloadBtn,
       el("button", { type: "button", class: "btn-outline", text: "Düzenle", onClick: () => openAddEditMemoryModal(null, mem) }),
       el("button", {
         type: "button",

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -607,6 +608,7 @@ fun MemoryViewerDialog(
     levelLabel: String?,
     onDismiss: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onDownload: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -717,6 +719,16 @@ fun MemoryViewerDialog(
                                     stringResource(R.string.cd_favorite)
                                 },
                                 tint = if (memory.isFavorite) HeartCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(
+                            onClick = onDownload,
+                            modifier = Modifier.testTag("viewer_download_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = stringResource(R.string.cd_download),
+                                tint = MaterialTheme.colorScheme.onSurface,
                             )
                         }
                         IconButton(onClick = onEdit, modifier = Modifier.testTag("viewer_edit_button")) {
