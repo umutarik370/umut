@@ -58,6 +58,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,6 +91,7 @@ import com.example.ui.theme.HeartCrimson
 
 private const val FILTER_ALL = "__ALL__"
 private const val FILTER_FAV = "__FAV__"
+private const val ALBUM_PAGE_SIZE = 20
 
 @Composable
 fun AlbumScreen(
@@ -101,6 +103,7 @@ fun AlbumScreen(
     modifier: Modifier = Modifier,
 ) {
     var selectedFilter by remember { mutableStateOf(FILTER_ALL) }
+    var visibleCount by remember(selectedFilter) { mutableIntStateOf(ALBUM_PAGE_SIZE) }
     val levelsById = remember(uiState.levels) { uiState.levels.associateBy { it.level.id } }
 
     val activeLevelFilters = remember(uiState.levels, uiState.memories) {
@@ -116,6 +119,10 @@ fun AlbumScreen(
             else -> uiState.memories.filter { it.levelId == selectedFilter }
         }
     }
+    val displayedMemories = remember(filteredMemories, visibleCount) {
+        filteredMemories.take(visibleCount)
+    }
+    val remainingCount = (filteredMemories.size - displayedMemories.size).coerceAtLeast(0)
 
     Box(
         contentAlignment = Alignment.TopCenter,
@@ -307,7 +314,7 @@ fun AlbumScreen(
                     }
                 }
             } else {
-                itemsIndexed(filteredMemories, key = { _, m -> m.id }) { idx, memory ->
+                itemsIndexed(displayedMemories, key = { _, m -> m.id }) { idx, memory ->
                     val tilt = when (idx % 4) {
                         0 -> -1.1f
                         1 -> 1.0f
@@ -325,6 +332,27 @@ fun AlbumScreen(
                             .fillMaxWidth()
                             .testTag("memory_card_${memory.id}"),
                     )
+                }
+
+                if (remainingCount > 0) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { visibleCount += ALBUM_PAGE_SIZE },
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("album_load_more_button"),
+                            ) {
+                                Text("Daha Fazla Göster ($remainingCount kaldı)")
+                            }
+                        }
+                    }
                 }
             }
         }

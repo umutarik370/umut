@@ -341,6 +341,38 @@ class BizimHikayeViewModel(
                 }
             }
         }
+        // Automatically purge expired timed notes (and their replies) from Firestore
+        viewModelScope.launch {
+            val deletingExpiredIds = mutableSetOf<String>()
+            var lastSweepAt = 0L
+
+            combine(activeCoupleIdFlow, notesFlow, nowTicker) { coupleId, notes, now ->
+                Triple(coupleId, notes, now)
+            }.collect { (coupleId, notes, now) ->
+                if (coupleId.isNullOrBlank()) {
+                    deletingExpiredIds.clear()
+                    return@collect
+                }
+                if (now - lastSweepAt < 15_000L && lastSweepAt != 0L) return@collect
+                lastSweepAt = now
+
+                val expired = notes.filter { note ->
+                    !note.isPermanent &&
+                        note.expiresAtMillis > 0L &&
+                        now >= note.expiresAtMillis + 2_000L &&
+                        note.id !in deletingExpiredIds
+                }
+                for (note in expired) {
+                    deletingExpiredIds.add(note.id)
+                    launch {
+                        val res = repository.deleteNote(coupleId, note.id)
+                        if (res.isFailure) {
+                            deletingExpiredIds.remove(note.id)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun joinCoupleByCode(rawCode: String) {

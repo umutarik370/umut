@@ -229,6 +229,7 @@ const state = {
   levelFilter: "all",
   noteFilter: "all",
   albumFilter: "__ALL__",
+  albumVisibleCount: 20,
   themeMode: loadThemeMode(),
   settings: {
     partnerOne: "Sen",
@@ -245,6 +246,44 @@ const state = {
   coverDataUrl: null,
   pendingLevelId: null,
 };
+
+const ALBUM_PAGE_SIZE = 20;
+const deletingExpiredNoteIds = new Set();
+let lastExpiredSweepAt = 0;
+
+async function sweepExpiredNotes(nowMs = Date.now(), force = false) {
+  if (!state.user || !state.coupleId) return;
+  if (!force && lastExpiredSweepAt !== 0 && nowMs - lastExpiredSweepAt < 15000) return;
+  lastExpiredSweepAt = nowMs;
+
+  const expired = state.notes.filter((note) =>
+    !isNotePermanent(note) &&
+    note.expiresAtMillis > 0 &&
+    nowMs >= note.expiresAtMillis + 2000 &&
+    !deletingExpiredNoteIds.has(note.id)
+  );
+  for (const note of expired) {
+    deletingExpiredNoteIds.add(note.id);
+    (async () => {
+      try {
+        const matchingReplies = state.noteReplies.filter((r) => r.noteId === note.id);
+        if (matchingReplies.length > 0) {
+          const batch = writeBatch(db);
+          matchingReplies.forEach((r) => {
+            batch.delete(doc(db, "couples", state.coupleId, "noteReplies", r.id));
+          });
+          batch.delete(doc(db, "couples", state.coupleId, "notes", note.id));
+          await batch.commit();
+        } else {
+          await deleteDoc(doc(db, "couples", state.coupleId, "notes", note.id));
+        }
+      } catch (err) {
+        deletingExpiredNoteIds.delete(note.id);
+        console.warn("Expired note cleanup skipped:", err);
+      }
+    })();
+  }
+}
 
 let unsubUser = null;
 let unsubCouple = null;
@@ -730,6 +769,7 @@ function attachCoupleListeners(coupleId, uid) {
         }
       });
       state.notes = items;
+      sweepExpiredNotes(nowMs, true);
       render();
     },
     (err) => {
@@ -1871,13 +1911,13 @@ function renderAlbum(root, evaluated) {
 
   const activeLvls = evaluated.filter((e) => e.status !== "locked" || state.memories.some((m) => m.levelId === e.level.id));
   root.appendChild(el("div", { class: "chips-row" }, [
-    el("button", { type: "button", class: `chip ${state.albumFilter === "__ALL__" ? "active" : ""}`, text: `Tümü (${state.memories.length})`, onClick: () => { state.albumFilter = "__ALL__"; render(); } }),
-    el("button", { type: "button", class: `chip ${state.albumFilter === "__FAV__" ? "active" : ""}`, text: `♥ Favoriler (${favCount})`, onClick: () => { state.albumFilter = "__FAV__"; render(); } }),
+    el("button", { type: "button", class: `chip ${state.albumFilter === "__ALL__" ? "active" : ""}`, text: `Tümü (${state.memories.length})`, onClick: () => { state.albumFilter = "__ALL__"; state.albumVisibleCount = ALBUM_PAGE_SIZE; render(); } }),
+    el("button", { type: "button", class: `chip ${state.albumFilter === "__FAV__" ? "active" : ""}`, text: `♥ Favoriler (${favCount})`, onClick: () => { state.albumFilter = "__FAV__"; state.albumVisibleCount = ALBUM_PAGE_SIZE; render(); } }),
     ...activeLvls.map((lvl) => el("button", {
       type: "button",
       class: `chip ${state.albumFilter === lvl.level.id ? "active" : ""}`,
       text: `Sv. ${lvl.level.levelNumber}`,
-      onClick: () => { state.albumFilter = lvl.level.id; render(); },
+      onClick: () => { state.albumFilter = lvl.level.id; state.albumVisibleCount = ALBUM_PAGE_SIZE; render(); },
     })),
   ]));
 
@@ -1895,12 +1935,29 @@ function renderAlbum(root, evaluated) {
       el("button", { type: "button", class: "btn-primary btn-pill", text: "İlk Fotoğrafı Ekle", onClick: () => triggerAddPhoto(null) }),
     ]));
   } else {
+    const visibleList = list.slice(0, state.albumVisibleCount);
+    const remaining = list.length - visibleList.length;
     const grid = el("div", { class: "polaroid-grid" });
-    list.forEach((mem, idx) => {
+    visibleList.forEach((mem, idx) => {
       const lbl = mem.levelId && byId[mem.levelId] ? `Sv. ${byId[mem.levelId].level.levelNumber}` : null;
       grid.appendChild(createPolaroid(mem, lbl, idx, (m) => openMemoryViewer(m, byId)));
     });
     root.appendChild(grid);
+
+    if (remaining > 0) {
+      root.appendChild(el("div", { style: "display:flex;justify-content:center;padding:8px 0 4px" }, [
+        el("button", {
+          type: "button",
+          class: "btn-outline btn-pill",
+          style: "min-height:48px;padding:0 22px;font-weight:700",
+          text: `Daha Fazla Göster (${remaining} kaldı)`,
+          onClick: () => {
+            state.albumVisibleCount += ALBUM_PAGE_SIZE;
+            render();
+          },
+        }),
+      ]));
+    }
   }
 
   document.body.appendChild(el("button", {
@@ -2563,7 +2620,10 @@ function tickCounter() {
     }
   });
   if (expiredVisible && state.tab === "notes") {
+    sweepExpiredNotes(now, true);
     render();
+  } else {
+    sweepExpiredNotes(now, false);
   }
 }
 
